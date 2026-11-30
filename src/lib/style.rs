@@ -19,6 +19,7 @@ pub mod rule_names {
     pub const DO_LEADING_LET: &str = "do-leading-let";
     pub const UNQUALIFIED_PURE: &str = "unqualified-pure";
     pub const QUALIFIED_CONSTRUCTOR: &str = "qualified-constructor";
+    pub const MAYBE_EITHER_PURE: &str = "maybe-either-pure";
     pub const IMPORT_EXACT_NAME: &str = "import-exact-name";
     pub const IMPORT_CTX_NAMING: &str = "import-ctx-naming";
     pub const PREFER_LET: &str = "prefer-let";
@@ -892,6 +893,41 @@ fn rule_qualified_constructor(expr: &ast::Expr, out: &mut Vec<StyleDiagnostic>) 
 }
 
 // ---------------------------------------------------------------------------
+// Ban `Maybe.pure` / `Either.pure`
+// ---------------------------------------------------------------------------
+
+/// (qualifier, constructor that should be used instead of `qualifier.pure`)
+const PURE_CONSTRUCTORS: &[(&str, &str)] = &[("Maybe", "Just"), ("Either", "Right")];
+
+/// Warn on `Maybe.pure` and `Either.pure` — the `Just` / `Right` constructors
+/// say the same thing without naming the monad. Offers a code action that
+/// replaces the reference with the constructor. The match is textual on the
+/// qualifier alias as written, like `rule_qualified_constructor`.
+fn rule_maybe_either_pure(expr: &ast::Expr, out: &mut Vec<StyleDiagnostic>) {
+    if let ast::Expr::Ident(ast::QName(Some(qual), name)) = expr
+        && (name.0).0 == Ud::new("pure")
+    {
+        let qual_ud = (qual.0).0;
+        for (q, n) in PURE_CONSTRUCTORS {
+            if qual_ud == Ud::new(q) {
+                let span = expr.span();
+                out.push(StyleDiagnostic {
+                    rule: rule_names::MAYBE_EITHER_PURE,
+                    cursor_span: span,
+                    expr_span: span,
+                    action: StyleAction::WarnAndFix {
+                        message: format!("Prefer `{n}` over `{q}.pure`"),
+                        title: format!("Replace `{q}.pure` with `{n}`"),
+                        replacement: n.to_string(),
+                    },
+                });
+                break;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // PAY-3691: import top-level modules with exact name
 // ---------------------------------------------------------------------------
 
@@ -1194,6 +1230,7 @@ impl<'a> StyleChecker<'a> {
             rule_unqualified_pure(expr, &mut self.diagnostics);
         }
         rule_qualified_constructor(expr, &mut self.diagnostics);
+        rule_maybe_either_pure(expr, &mut self.diagnostics);
         // =======================================
 
         self.recurse_expr(expr);

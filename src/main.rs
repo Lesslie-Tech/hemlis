@@ -1650,6 +1650,77 @@ mod tests {
         .await;
     }
 
+    // --- Ban `Maybe.pure` / `Either.pure` ---
+
+    #[tokio::test]
+    async fn style_warn_maybe_pure() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f = Maybe.pure 1
+                ~~~~~~~~~~ Prefer `Just` over `Maybe.pure`
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_either_pure() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f = Either.pure 1
+                ~~~~~~~~~~~ Prefer `Right` over `Either.pure`
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_other_qualified_pure() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f = Array.pure 1
+                ~~~~~~~~~~
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_replace_maybe_pure_with_just() {
+        assert_code_action(
+            indoc! {"
+                module Test where
+
+                f = Maybe.pure 1
+                          ^ Replace `Maybe.pure` with `Just`
+            "},
+            indoc! {"
+                module Test where
+
+                f = Just 1
+            "},
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_replace_either_pure_with_right() {
+        assert_code_action(
+            indoc! {"
+                module Test where
+
+                f = Either.pure 1
+                           ^ Replace `Either.pure` with `Right`
+            "},
+            indoc! {"
+                module Test where
+
+                f = Right 1
+            "},
+        )
+        .await;
+    }
+
     // --- PAY-3689: Warn on qualified `Just` / `Left` / `Right` ---
 
     #[tokio::test]
