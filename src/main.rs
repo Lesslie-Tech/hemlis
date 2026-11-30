@@ -3365,6 +3365,122 @@ mod tests {
         .await;
     }
 
+    // --- Unnecessary binder parenthesis ---
+
+    #[tokio::test]
+    async fn style_warn_let_pattern_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f t =
+              let (Tuple a b) = t
+                  ~~~~~~~~~~~ Unnecessary parenthesis
+              in a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_case_branch_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+              (Just a) -> a
+              ~~~~~~~~ Unnecessary parenthesis
+              Nothing -> 0
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_atom_binder_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f (x) = x
+              ~~~ Unnecessary parenthesis
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_constructor_argument_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f (Just a) = a
+              ~~~~~~~~
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_typed_let_pattern_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f t =
+              let (a :: Int) = t
+                  ~~~~~~~~~~
+              in a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_negative_number_branch_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f n = case n of
+              (-1) -> 0
+              ~~~~
+              _ -> 1
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_multiline_binder_parens_offer_no_fix() {
+        // Dropping the parens would strand `) = t` on the layout column.
+        assert_no_code_action(indoc! {"
+            module Test where
+
+            f t =
+              let
+                ( Tuple
+                ^ Remove unnecessary parenthesis
+                    a
+                    b
+                ) = t
+              in a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_remove_let_pattern_parens() {
+        assert_code_action(
+            indoc! {"
+                module Test where
+
+                f t =
+                  let (Tuple a b) = t
+                      ^ Remove unnecessary parenthesis
+                  in a
+            "},
+            indoc! {"
+                module Test where
+
+                f t =
+                  let Tuple a b = t
+                  in a
+            "},
+        )
+        .await;
+    }
+
     // --- Unnecessary parenthesis (PAY-3104) ---
 
     #[tokio::test]
