@@ -1629,7 +1629,9 @@ impl<'a> StyleChecker<'a> {
         match binder {
             ast::Binder::Typed(b, t) => {
                 self.check_binder(b, false);
-                self.check_typ(t);
+                // Not a whole type: in `x :: (A -> B) <- ..` the parens keep the arrow type
+                // from running into what follows, so only atom parens are redundant.
+                self.check_typ_ctx(t, true, None);
             }
             ast::Binder::App(a, b) | ast::Binder::Op(a, _, b) => {
                 self.check_binder(a, false);

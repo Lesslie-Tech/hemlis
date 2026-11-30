@@ -3429,6 +3429,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn style_no_warn_typed_do_bind_arrow_type_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f = Ctx.do
+              g :: ({ a :: Int } -> Boolean) <- mk
+                   ~~~~~~~~~~~~~~~~~~~~~~~~~
+              pure g
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_typed_binder_atom_type_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f = Ctx.do
+              g :: (Int) <- mk
+                   ~~~~~ Unnecessary parenthesis
+              pure g
+        "})
+        .await;
+    }
+
+    #[tokio::test]
     async fn style_no_warn_negative_number_branch_parens() {
         assert_no_warning(indoc! {"
             module Test where
