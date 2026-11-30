@@ -1897,9 +1897,12 @@ impl<'s> Printer<'s> {
     /// (always an indented block), a single simple binding can stay glued
     /// flat (`let a = 1`) when the source had it on `let`'s line and it
     /// wouldn't itself force a break. Returns whether it glued, so
-    /// `Expr::Let` knows whether `in` can share that line too.
-    fn print_let_kw_bindings(&mut self, let_span: Span, bindings: &[LetBinding]) -> bool {
-        if let [only] = bindings
+    /// `Expr::Let` knows whether `in` can share that line too. `may_glue` is
+    /// false for a `let ... in` whose body breaks: the whole thing is then
+    /// multi-line, not just the body.
+    fn print_let_kw_bindings(&mut self, let_span: Span, bindings: &[LetBinding], may_glue: bool) -> bool {
+        if may_glue
+            && let [only] = bindings
             && !Self::breaks_before(let_span, only.span())
             && !self.let_binding_would_break(only)
         {
@@ -2731,7 +2734,8 @@ impl<'s> Printer<'s> {
             Expr::Let(kw, bindings, body) => {
                 self.raw("let");
                 let base_indent = self.indent;
-                let glued = self.print_let_kw_bindings(*kw, bindings);
+                let body_breaks = self.expr_would_break(body);
+                let glued = self.print_let_kw_bindings(*kw, bindings, !body_breaks);
                 // Only a bindings block that broke onto its own lines needs
                 // `in` pushed onto a fresh line below it.
                 if glued {
@@ -2844,7 +2848,7 @@ impl<'s> Printer<'s> {
             }
             DoStmt::Let(kw, bindings) => {
                 self.raw("let");
-                self.print_let_kw_bindings(*kw, bindings);
+                self.print_let_kw_bindings(*kw, bindings, true);
             }
         }
     }
@@ -2960,6 +2964,52 @@ mod tests {
         let out = fmt(src);
         assert_eq!(out, src);
         assert_idempotent(src);
+    }
+
+    /// A glued `let x = y in` is only for a body that stays flat: when the
+    /// body breaks, the whole `let` is multi-line.
+    #[test]
+    fn let_in_with_breaking_body_is_multiline() {
+        let src = indoc! {"
+            module Foo where
+
+            f x =
+              let (Tuple a b) = x in
+                Tuple a
+                  ( g
+                      [ a
+                      , b
+                      ]
+                  )
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                f x =
+                  let
+                    (Tuple a b) = x
+                  in
+                  Tuple a
+                    ( g
+                        [ a
+                        , b
+                        ]
+                    )
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn let_in_with_flat_body_stays_glued() {
+        let src = indoc! {"
+            module Foo where
+
+            f x = let y = x in y
+        "};
+        assert_eq!(fmt(src), src);
     }
 
     /// The `in` keyword has no span of its own in the AST, so a comment
