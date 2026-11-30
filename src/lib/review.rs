@@ -105,6 +105,11 @@ pub const RULES: &[RuleInfo] = &[
         description: "Qualified `Just`/`Nothing`/`Left`/`Right`",
     },
     RuleInfo {
+        name: style_rules::MAYBE_EITHER_PURE,
+        kind: RuleKind::Module,
+        description: "`Maybe.pure`/`Either.pure` that should be `Just`/`Right`",
+    },
+    RuleInfo {
         name: style_rules::IMPORT_EXACT_NAME,
         kind: RuleKind::Module,
         description: "Import alias that is not the module's canonical name",
