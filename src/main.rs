@@ -1721,6 +1721,82 @@ mod tests {
         .await;
     }
 
+    // --- Single-branch `case` that should be a `let` ---
+
+    #[tokio::test]
+    async fn style_warn_single_branch_case() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+                  ~~~~ `case` with a single branch: use `let` instead
+              Tuple a b -> a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_with_two_branches() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+                  ~~~~
+              Just a -> a
+              Nothing -> 0
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_case_underscore_as_lambda() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f = case _ of
+                ~~~~ `case _ of` with a single branch: use a lambda instead
+              Tuple a b -> a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_underscore_two_branches() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f = case _ of
+                ~~~~
+              Just a -> a
+              Nothing -> 0
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_binder_shadows_scrutinee() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f a = case a of
+                  ~~~~
+              Tuple a b -> a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_with_guard() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+                  ~~~~
+              Tuple a b | a > b -> a
+        "})
+        .await;
+    }
+
     // --- PAY-3689: Warn on qualified `Just` / `Left` / `Right` ---
 
     #[tokio::test]
@@ -3284,6 +3360,148 @@ mod tests {
                 f = do
                   a <- g $ ([1, 2, 3] <#> h <<< j)
                   k $ b 1
+            "},
+        )
+        .await;
+    }
+
+    // --- Unnecessary binder parenthesis ---
+
+    #[tokio::test]
+    async fn style_warn_let_pattern_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f t =
+              let (Tuple a b) = t
+                  ~~~~~~~~~~~ Unnecessary parenthesis
+              in a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_case_branch_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+              (Just a) -> a
+              ~~~~~~~~ Unnecessary parenthesis
+              Nothing -> 0
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_atom_binder_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f (x) = x
+              ~~~ Unnecessary parenthesis
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_constructor_argument_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f (Just a) = a
+              ~~~~~~~~
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_typed_let_pattern_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f t =
+              let (a :: Int) = t
+                  ~~~~~~~~~~
+              in a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_typed_do_bind_arrow_type_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f = Ctx.do
+              g :: ({ a :: Int } -> Boolean) <- mk
+                   ~~~~~~~~~~~~~~~~~~~~~~~~~
+              pure g
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_typed_binder_atom_type_parens() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f = Ctx.do
+              g :: (Int) <- mk
+                   ~~~~~ Unnecessary parenthesis
+              pure g
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_negative_number_branch_parens() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f n = case n of
+              (-1) -> 0
+              ~~~~
+              _ -> 1
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_multiline_binder_parens_offer_no_fix() {
+        // Dropping the parens would strand `) = t` on the layout column.
+        assert_no_code_action(indoc! {"
+            module Test where
+
+            f t =
+              let
+                ( Tuple
+                ^ Remove unnecessary parenthesis
+                    a
+                    b
+                ) = t
+              in a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_remove_let_pattern_parens() {
+        assert_code_action(
+            indoc! {"
+                module Test where
+
+                f t =
+                  let (Tuple a b) = t
+                      ^ Remove unnecessary parenthesis
+                  in a
+            "},
+            indoc! {"
+                module Test where
+
+                f t =
+                  let Tuple a b = t
+                  in a
             "},
         )
         .await;

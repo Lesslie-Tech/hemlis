@@ -14,6 +14,7 @@ pub mod rule_names {
     pub const OP_TO_PARENS: &str = "op-to-parens";
     pub const UNNECESSARY_PARENS: &str = "unnecessary-parens";
     pub const UNNECESSARY_TYPE_PARENS: &str = "unnecessary-type-parens";
+    pub const UNNECESSARY_BINDER_PARENS: &str = "unnecessary-binder-parens";
     pub const IF_TO_CASE: &str = "if-to-case";
     pub const UNQUALIFIED_DO: &str = "unqualified-do";
     pub const DO_LEADING_LET: &str = "do-leading-let";
@@ -27,6 +28,8 @@ pub mod rule_names {
     pub const NO_MODULE_REEXPORT: &str = "no-module-reexport";
     pub const MISSING_EXPORT_LIST: &str = "missing-export-list";
     pub const PARTIAL_CONSTRUCTORS: &str = "partial-constructors";
+    pub const CASE_AS_LET: &str = "case-as-let";
+    pub const CASE_AS_LAMBDA: &str = "case-as-lambda";
 }
 
 /// What a style diagnostic does: warn, offer a fix, or both.
@@ -565,6 +568,77 @@ fn rule_unnecessary_parens(
             emit_remove_parens(expr, source, starts, out);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Unnecessary binder parenthesis
+// ---------------------------------------------------------------------------
+
+/// A binder that never needs parens in argument position. A negative number
+/// does (`Just (-1)`), as does everything compound.
+fn is_binder_atom(b: &ast::Binder) -> bool {
+    matches!(
+        b,
+        ast::Binder::Wildcard(_)
+            | ast::Binder::Var(_)
+            | ast::Binder::Constructor(_)
+            | ast::Binder::Boolean(_)
+            | ast::Binder::Char(_)
+            | ast::Binder::Str(_)
+            | ast::Binder::Number(false, _)
+            | ast::Binder::Array(..)
+            | ast::Binder::Record(..)
+            | ast::Binder::Paren(..)
+    )
+}
+
+/// Warn on parens around a binder that don't change how it parses:
+/// 1. around an atom or another paren: `(x)`, `((Just a))`
+/// 2. around a whole binder in a position that already delimits it — a `let`
+///    pattern, `do` bind, guard bind, `case` branch binder, array element or
+///    record field: `let (Tuple a b) = ..`, `(Just a) -> ..`
+///
+/// A typed binder keeps its parens: without them `let x :: T = ..` reads as a
+/// signature.
+fn rule_unnecessary_binder_parens(
+    binder: &ast::Binder,
+    whole: bool,
+    source: &str,
+    starts: &[usize],
+    out: &mut Vec<StyleDiagnostic>,
+) {
+    let ast::Binder::Paren(_, inner, _) = binder else {
+        return;
+    };
+    // `-1` bare doesn't parse as a `case` branch binder.
+    if matches!(inner.as_ref(), ast::Binder::Number(true, _)) {
+        return;
+    }
+    let removable = is_binder_atom(inner) || (whole && !matches!(inner.as_ref(), ast::Binder::Typed(..)));
+    if !removable {
+        return;
+    }
+    let span = binder.span();
+    let message = "Unnecessary parenthesis".to_string();
+    // Dropping the parens of a multi-line binder would leave its continuation
+    // lines (e.g. a `) = x` on the layout column) misplaced, so warn only.
+    let fix = (span.lo().0 == span.hi().0)
+        .then(|| source_text_with_starts(source, starts, &inner.span()))
+        .flatten();
+    let action = match fix {
+        Some(text) => StyleAction::WarnAndFix {
+            message,
+            title: "Remove unnecessary parenthesis".into(),
+            replacement: text.to_string(),
+        },
+        None => StyleAction::Warn { message },
+    };
+    out.push(StyleDiagnostic {
+        rule: rule_names::UNNECESSARY_BINDER_PARENS,
+        cursor_span: span,
+        expr_span: span,
+        action,
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1168,6 +1242,126 @@ fn rule_prefer_let(
 }
 
 // ---------------------------------------------------------------------------
+// Single-branch `case` that is really a `let`
+// ---------------------------------------------------------------------------
+
+/// Collect the source text of every name a binder introduces.
+fn binder_names<'a>(
+    b: &ast::Binder,
+    source: &'a str,
+    starts: &[usize],
+    out: &mut Vec<&'a str>,
+) {
+    fn push_name<'a>(n: &ast::Name, source: &'a str, starts: &[usize], out: &mut Vec<&'a str>) {
+        if let Some(t) = source_text_with_starts(source, starts, &n.0 .1) {
+            out.push(t);
+        }
+    }
+    match b {
+        ast::Binder::Var(n) => push_name(n, source, starts, out),
+        ast::Binder::Named(n, inner) => {
+            push_name(n, source, starts, out);
+            binder_names(inner, source, starts, out);
+        }
+        ast::Binder::Typed(inner, _) | ast::Binder::Paren(_, inner, _) => {
+            binder_names(inner, source, starts, out)
+        }
+        ast::Binder::App(a, c) | ast::Binder::Op(a, _, c) => {
+            binder_names(a, source, starts, out);
+            binder_names(c, source, starts, out);
+        }
+        ast::Binder::Array(_, bs, _) => {
+            for b in bs {
+                binder_names(b, source, starts, out);
+            }
+        }
+        ast::Binder::Record(_, fields, _) => {
+            for f in fields {
+                match f {
+                    ast::RecordLabelBinder::Pun(n) => push_name(n, source, starts, out),
+                    ast::RecordLabelBinder::Field(_, b) => binder_names(b, source, starts, out),
+                }
+            }
+        }
+        ast::Binder::Wildcard(_)
+        | ast::Binder::Constructor(_)
+        | ast::Binder::Boolean(_)
+        | ast::Binder::Char(_)
+        | ast::Binder::Str(_)
+        | ast::Binder::Number(..) => {}
+    }
+}
+
+/// Does `text` contain `ident` as a whole identifier? Textual and so
+/// conservative: it also matches inside strings and comments.
+fn mentions_ident(text: &str, ident: &str) -> bool {
+    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    text.match_indices(ident).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + ident.len()..].chars().next();
+        !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char)
+    })
+}
+
+/// Warn on a `case` with a single unguarded branch: it only destructures, so
+/// `let pattern = scrutinee` says the same thing. A single-branch `case` must
+/// be exhaustive to compile, so its patterns are irrefutable in practice and valid
+/// in a `let`. A single-branch `case _ of` is reported as a lambda instead
+/// (`case-as-lambda`). Skipped when the branch binds no names (nothing to `let`), and
+/// when a bound name also occurs in a scrutinee, since `let` is recursive and
+/// `case x of x -> ..` would turn into `let x = x`. Warn-only.
+fn rule_case_as_let(
+    expr: &ast::Expr,
+    source: &str,
+    starts: &[usize],
+    out: &mut Vec<StyleDiagnostic>,
+) {
+    let ast::Expr::Case(case_span, scrutinees, branches) = expr else {
+        return;
+    };
+    let [ast::CaseBranch(binders, ast::GuardedExpr::Unconditional(_))] = branches.as_slice()
+    else {
+        return;
+    };
+    // `case _ of p -> e` is `\p -> e`.
+    if scrutinees.iter().all(|s| matches!(s, ast::Expr::Section(_))) {
+        out.push(StyleDiagnostic {
+            rule: rule_names::CASE_AS_LAMBDA,
+            cursor_span: *case_span,
+            expr_span: expr.span(),
+            action: StyleAction::Warn {
+                message: "`case _ of` with a single branch: use a lambda instead".into(),
+            },
+        });
+        return;
+    }
+    let mut names = Vec::new();
+    for b in binders {
+        binder_names(b, source, starts, &mut names);
+    }
+    if names.is_empty() {
+        return;
+    }
+    for scrutinee in scrutinees {
+        let Some(text) = source_text_with_starts(source, starts, &scrutinee.span()) else {
+            return;
+        };
+        // A `_` inside a larger scrutinee (`case f _ of`) makes it a lambda, not a destructuring.
+        if mentions_ident(text, "_") || names.iter().any(|n| mentions_ident(text, n)) {
+            return;
+        }
+    }
+    out.push(StyleDiagnostic {
+        rule: rule_names::CASE_AS_LET,
+        cursor_span: *case_span,
+        expr_span: expr.span(),
+        action: StyleAction::Warn {
+            message: "`case` with a single branch: use `let` instead".into(),
+        },
+    });
+}
+
+// ---------------------------------------------------------------------------
 
 struct StyleChecker<'a> {
     source: &'a str,
@@ -1231,6 +1425,7 @@ impl<'a> StyleChecker<'a> {
         }
         rule_qualified_constructor(expr, &mut self.diagnostics);
         rule_maybe_either_pure(expr, &mut self.diagnostics);
+        rule_case_as_let(expr, self.source, &self.line_starts, &mut self.diagnostics);
         // =======================================
 
         self.recurse_expr(expr);
@@ -1279,7 +1474,10 @@ impl<'a> StyleChecker<'a> {
                     self.check_expr(e);
                 }
             }
-            ast::Expr::Lambda(_, _, e) => self.check_expr(e),
+            ast::Expr::Lambda(_, binders, e) => {
+                self.check_binders(binders);
+                self.check_expr(e);
+            }
             ast::Expr::Let(_, bindings, e) => {
                 self.check_let_bindings(bindings);
                 self.check_expr(e);
@@ -1294,7 +1492,10 @@ impl<'a> StyleChecker<'a> {
                     // `case <e> of ...`: the scrutinee is followed by `of`, so it is non-tail.
                     self.check_expr_nontail(e);
                 }
-                for ast::CaseBranch(_, ge) in branches {
+                for ast::CaseBranch(binders, ge) in branches {
+                    for b in binders {
+                        self.check_binder(b, true);
+                    }
                     self.check_guarded_expr(ge);
                 }
             }
@@ -1338,7 +1539,12 @@ impl<'a> StyleChecker<'a> {
 
     fn check_do_stmt(&mut self, stmt: &ast::DoStmt) {
         match stmt {
-            ast::DoStmt::Stmt(_, e) => self.check_expr(e),
+            ast::DoStmt::Stmt(binder, e) => {
+                if let Some(b) = binder {
+                    self.check_binder(b, true);
+                }
+                self.check_expr(e);
+            }
             ast::DoStmt::Let(_, bindings) => self.check_let_bindings(bindings),
         }
     }
@@ -1346,8 +1552,14 @@ impl<'a> StyleChecker<'a> {
     fn check_let_bindings(&mut self, bindings: &[ast::LetBinding]) {
         for b in bindings {
             match b {
-                ast::LetBinding::Name(_, _, ge) => self.check_guarded_expr(ge),
-                ast::LetBinding::Pattern(_, e) => self.check_expr(e),
+                ast::LetBinding::Name(_, binders, ge) => {
+                    self.check_binders(binders);
+                    self.check_guarded_expr(ge);
+                }
+                ast::LetBinding::Pattern(b, e) => {
+                    self.check_binder(b, true);
+                    self.check_expr(e);
+                }
                 ast::LetBinding::Sig(_, t) => self.check_typ(t),
             }
         }
@@ -1363,7 +1575,10 @@ impl<'a> StyleChecker<'a> {
                         // A guard is followed by `= body` / `-> body`, so it is non-tail.
                         match g {
                             ast::Guard::Expr(e) => self.check_expr_nontail(e),
-                            ast::Guard::Binder(_, e) => self.check_expr_nontail(e),
+                            ast::Guard::Binder(b, e) => {
+                                self.check_binder(b, true);
+                                self.check_expr_nontail(e);
+                            }
                         }
                     }
                     // A `where` here scopes over all guards, so it can't be a
@@ -1394,6 +1609,56 @@ impl<'a> StyleChecker<'a> {
                 ast::RecordUpdate::Leaf(_, e) => self.check_expr(e),
                 ast::RecordUpdate::Branch(_, us) => self.check_record_updates(us),
             }
+        }
+    }
+
+    // --- Binder traversal ---
+
+    /// Function / lambda arguments: each one is delimited only by whitespace,
+    /// so just redundant parens around an atom qualify.
+    fn check_binders(&mut self, binders: &[ast::Binder]) {
+        for b in binders {
+            self.check_binder(b, false);
+        }
+    }
+
+    /// `whole`: the binder fills its whole delimited position (see
+    /// `rule_unnecessary_binder_parens`).
+    fn check_binder(&mut self, binder: &ast::Binder, whole: bool) {
+        rule_unnecessary_binder_parens(binder, whole, self.source, &self.line_starts, &mut self.diagnostics);
+        match binder {
+            ast::Binder::Typed(b, t) => {
+                self.check_binder(b, false);
+                // Not a whole type: in `x :: (A -> B) <- ..` the parens keep the arrow type
+                // from running into what follows, so only atom parens are redundant.
+                self.check_typ_ctx(t, true, None);
+            }
+            ast::Binder::App(a, b) | ast::Binder::Op(a, _, b) => {
+                self.check_binder(a, false);
+                self.check_binder(b, false);
+            }
+            ast::Binder::Named(_, b) => self.check_binder(b, false),
+            // Not `whole`, so `((Just a))` is reported once, on the outer parens.
+            ast::Binder::Paren(_, b, _) => self.check_binder(b, false),
+            ast::Binder::Array(_, bs, _) => {
+                for b in bs {
+                    self.check_binder(b, true);
+                }
+            }
+            ast::Binder::Record(_, fields, _) => {
+                for f in fields {
+                    if let ast::RecordLabelBinder::Field(_, b) = f {
+                        self.check_binder(b, true);
+                    }
+                }
+            }
+            ast::Binder::Wildcard(_)
+            | ast::Binder::Var(_)
+            | ast::Binder::Constructor(_)
+            | ast::Binder::Boolean(_)
+            | ast::Binder::Char(_)
+            | ast::Binder::Str(_)
+            | ast::Binder::Number(..) => {}
         }
     }
 
@@ -1478,7 +1743,10 @@ impl<'a> StyleChecker<'a> {
 
     fn check_decl(&mut self, decl: &ast::Decl) {
         match decl {
-            ast::Decl::Def(_, _, ge) => self.check_guarded_expr(ge),
+            ast::Decl::Def(_, binders, ge) => {
+                self.check_binders(binders);
+                self.check_guarded_expr(ge);
+            }
             ast::Decl::Sig(_, t) | ast::Decl::Foreign(_, t) | ast::Decl::ForeignData(_, t) => {
                 self.check_typ(t);
             }
@@ -1493,7 +1761,10 @@ impl<'a> StyleChecker<'a> {
                 }
                 for b in bindings {
                     match b {
-                        ast::InstBinding::Def(_, _, ge) => self.check_guarded_expr(ge),
+                        ast::InstBinding::Def(_, binders, ge) => {
+                            self.check_binders(binders);
+                            self.check_guarded_expr(ge);
+                        }
                         ast::InstBinding::Sig(_, t) => self.check_typ(t),
                     }
                 }

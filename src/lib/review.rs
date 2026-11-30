@@ -80,6 +80,11 @@ pub const RULES: &[RuleInfo] = &[
         description: "Parentheses around a type that does not need them",
     },
     RuleInfo {
+        name: style_rules::UNNECESSARY_BINDER_PARENS,
+        kind: RuleKind::Module,
+        description: "Parentheses around a pattern that do not need them",
+    },
+    RuleInfo {
         name: style_rules::IF_TO_CASE,
         kind: RuleKind::Module,
         description: "Multi-line `if` that should be a `case`",
@@ -143,6 +148,16 @@ pub const RULES: &[RuleInfo] = &[
         name: style_rules::PARTIAL_CONSTRUCTORS,
         kind: RuleKind::Module,
         description: "Partial constructor lists `T(A, B)` in imports/exports (use `T(..)` or `T`)",
+    },
+    RuleInfo {
+        name: style_rules::CASE_AS_LET,
+        kind: RuleKind::Module,
+        description: "Single-branch `case` that should be a `let`",
+    },
+    RuleInfo {
+        name: style_rules::CASE_AS_LAMBDA,
+        kind: RuleKind::Module,
+        description: "Single-branch `case _ of` that should be a lambda",
     },
     RuleInfo {
         name: NO_UNUSED_IMPORTS,
