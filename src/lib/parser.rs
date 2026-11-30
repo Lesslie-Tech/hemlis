@@ -1055,6 +1055,9 @@ pub(crate) fn op_fixity(ud: Ud) -> Prec {
     if ud == Ud::new("<>") {
         return R(6);
     }
+    if ud == Ud::new("++") {
+        return R(6);
+    }
     if ud == Ud::new(":|") {
         return R(6);
     }
@@ -2443,6 +2446,13 @@ import A.B.C hiding (foo)
     #[test]
     fn expr_new_right_assoc_op_chains_without_parens() {
         assert_snapshot!(p_expr("a :|| b :|| c"))
+    }
+
+    /// `++` is `infixr 5` like `<>`, so it binds tighter than `#` and
+    /// chains without parens on repetition.
+    #[test]
+    fn expr_list_append_binds_tighter_than_pipe() {
+        assert_snapshot!(p_expr("a ++ b ++ c # f"))
     }
 
     #[test]
