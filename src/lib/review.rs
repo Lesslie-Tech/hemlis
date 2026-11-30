@@ -145,6 +145,16 @@ pub const RULES: &[RuleInfo] = &[
         description: "Partial constructor lists `T(A, B)` in imports/exports (use `T(..)` or `T`)",
     },
     RuleInfo {
+        name: style_rules::CASE_AS_LET,
+        kind: RuleKind::Module,
+        description: "Single-branch `case` that should be a `let`",
+    },
+    RuleInfo {
+        name: style_rules::CASE_AS_LAMBDA,
+        kind: RuleKind::Module,
+        description: "Single-branch `case _ of` that should be a lambda",
+    },
+    RuleInfo {
         name: NO_UNUSED_IMPORTS,
         kind: RuleKind::Module,
         description: "Imports, import aliases and imported constructors that are never used (fix: delete)",

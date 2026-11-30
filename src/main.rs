@@ -1721,6 +1721,82 @@ mod tests {
         .await;
     }
 
+    // --- Single-branch `case` that should be a `let` ---
+
+    #[tokio::test]
+    async fn style_warn_single_branch_case() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+                  ~~~~ `case` with a single branch: use `let` instead
+              Tuple a b -> a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_with_two_branches() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+                  ~~~~
+              Just a -> a
+              Nothing -> 0
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_warn_case_underscore_as_lambda() {
+        assert_warning(indoc! {"
+            module Test where
+
+            f = case _ of
+                ~~~~ `case _ of` with a single branch: use a lambda instead
+              Tuple a b -> a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_underscore_two_branches() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f = case _ of
+                ~~~~
+              Just a -> a
+              Nothing -> 0
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_binder_shadows_scrutinee() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f a = case a of
+                  ~~~~
+              Tuple a b -> a
+        "})
+        .await;
+    }
+
+    #[tokio::test]
+    async fn style_no_warn_case_with_guard() {
+        assert_no_warning(indoc! {"
+            module Test where
+
+            f t = case t of
+                  ~~~~
+              Tuple a b | a > b -> a
+        "})
+        .await;
+    }
+
     // --- PAY-3689: Warn on qualified `Just` / `Left` / `Right` ---
 
     #[tokio::test]

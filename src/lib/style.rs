@@ -27,6 +27,8 @@ pub mod rule_names {
     pub const NO_MODULE_REEXPORT: &str = "no-module-reexport";
     pub const MISSING_EXPORT_LIST: &str = "missing-export-list";
     pub const PARTIAL_CONSTRUCTORS: &str = "partial-constructors";
+    pub const CASE_AS_LET: &str = "case-as-let";
+    pub const CASE_AS_LAMBDA: &str = "case-as-lambda";
 }
 
 /// What a style diagnostic does: warn, offer a fix, or both.
@@ -1168,6 +1170,126 @@ fn rule_prefer_let(
 }
 
 // ---------------------------------------------------------------------------
+// Single-branch `case` that is really a `let`
+// ---------------------------------------------------------------------------
+
+/// Collect the source text of every name a binder introduces.
+fn binder_names<'a>(
+    b: &ast::Binder,
+    source: &'a str,
+    starts: &[usize],
+    out: &mut Vec<&'a str>,
+) {
+    fn push_name<'a>(n: &ast::Name, source: &'a str, starts: &[usize], out: &mut Vec<&'a str>) {
+        if let Some(t) = source_text_with_starts(source, starts, &n.0 .1) {
+            out.push(t);
+        }
+    }
+    match b {
+        ast::Binder::Var(n) => push_name(n, source, starts, out),
+        ast::Binder::Named(n, inner) => {
+            push_name(n, source, starts, out);
+            binder_names(inner, source, starts, out);
+        }
+        ast::Binder::Typed(inner, _) | ast::Binder::Paren(_, inner, _) => {
+            binder_names(inner, source, starts, out)
+        }
+        ast::Binder::App(a, c) | ast::Binder::Op(a, _, c) => {
+            binder_names(a, source, starts, out);
+            binder_names(c, source, starts, out);
+        }
+        ast::Binder::Array(_, bs, _) => {
+            for b in bs {
+                binder_names(b, source, starts, out);
+            }
+        }
+        ast::Binder::Record(_, fields, _) => {
+            for f in fields {
+                match f {
+                    ast::RecordLabelBinder::Pun(n) => push_name(n, source, starts, out),
+                    ast::RecordLabelBinder::Field(_, b) => binder_names(b, source, starts, out),
+                }
+            }
+        }
+        ast::Binder::Wildcard(_)
+        | ast::Binder::Constructor(_)
+        | ast::Binder::Boolean(_)
+        | ast::Binder::Char(_)
+        | ast::Binder::Str(_)
+        | ast::Binder::Number(..) => {}
+    }
+}
+
+/// Does `text` contain `ident` as a whole identifier? Textual and so
+/// conservative: it also matches inside strings and comments.
+fn mentions_ident(text: &str, ident: &str) -> bool {
+    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    text.match_indices(ident).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + ident.len()..].chars().next();
+        !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char)
+    })
+}
+
+/// Warn on a `case` with a single unguarded branch: it only destructures, so
+/// `let pattern = scrutinee` says the same thing. A single-branch `case` must
+/// be exhaustive to compile, so its patterns are irrefutable in practice and valid
+/// in a `let`. A single-branch `case _ of` is reported as a lambda instead
+/// (`case-as-lambda`). Skipped when the branch binds no names (nothing to `let`), and
+/// when a bound name also occurs in a scrutinee, since `let` is recursive and
+/// `case x of x -> ..` would turn into `let x = x`. Warn-only.
+fn rule_case_as_let(
+    expr: &ast::Expr,
+    source: &str,
+    starts: &[usize],
+    out: &mut Vec<StyleDiagnostic>,
+) {
+    let ast::Expr::Case(case_span, scrutinees, branches) = expr else {
+        return;
+    };
+    let [ast::CaseBranch(binders, ast::GuardedExpr::Unconditional(_))] = branches.as_slice()
+    else {
+        return;
+    };
+    // `case _ of p -> e` is `\p -> e`.
+    if scrutinees.iter().all(|s| matches!(s, ast::Expr::Section(_))) {
+        out.push(StyleDiagnostic {
+            rule: rule_names::CASE_AS_LAMBDA,
+            cursor_span: *case_span,
+            expr_span: expr.span(),
+            action: StyleAction::Warn {
+                message: "`case _ of` with a single branch: use a lambda instead".into(),
+            },
+        });
+        return;
+    }
+    let mut names = Vec::new();
+    for b in binders {
+        binder_names(b, source, starts, &mut names);
+    }
+    if names.is_empty() {
+        return;
+    }
+    for scrutinee in scrutinees {
+        let Some(text) = source_text_with_starts(source, starts, &scrutinee.span()) else {
+            return;
+        };
+        // A `_` inside a larger scrutinee (`case f _ of`) makes it a lambda, not a destructuring.
+        if mentions_ident(text, "_") || names.iter().any(|n| mentions_ident(text, n)) {
+            return;
+        }
+    }
+    out.push(StyleDiagnostic {
+        rule: rule_names::CASE_AS_LET,
+        cursor_span: *case_span,
+        expr_span: expr.span(),
+        action: StyleAction::Warn {
+            message: "`case` with a single branch: use `let` instead".into(),
+        },
+    });
+}
+
+// ---------------------------------------------------------------------------
 
 struct StyleChecker<'a> {
     source: &'a str,
@@ -1231,6 +1353,7 @@ impl<'a> StyleChecker<'a> {
         }
         rule_qualified_constructor(expr, &mut self.diagnostics);
         rule_maybe_either_pure(expr, &mut self.diagnostics);
+        rule_case_as_let(expr, self.source, &self.line_starts, &mut self.diagnostics);
         // =======================================
 
         self.recurse_expr(expr);
