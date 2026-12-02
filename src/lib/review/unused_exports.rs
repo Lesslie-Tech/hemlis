@@ -265,7 +265,7 @@ mod tests {
     fn globs() {
         assert!(glob_match("Data.*", "Data.Maybe"));
         assert!(!glob_match("Data.*", "Erl.Data.Maybe"));
-        assert!(glob_match("*Test*", "Accountec.ApiTest"));
+        assert!(glob_match("*Test*", "Foo.BarTest"));
         assert!(glob_match("Math", "Math"));
         assert!(!glob_match("Math", "Mathematics"));
     }

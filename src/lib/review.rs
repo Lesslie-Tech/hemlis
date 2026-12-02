@@ -906,7 +906,7 @@ mod tests {
         let dir = temp_project("class-members");
         fs::write(
             dir.join("A.purs"),
-            "module A (class ColumnValue, render, defaultAlignment, unused) where\n\nclass ColumnValue v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
+            "module A (class CellDisplay, render, defaultAlignment, unused) where\n\nclass CellDisplay v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
         )
         .unwrap();
         fs::write(dir.join("B.purs"), "module B (main) where\n\nimport A as A\n\nmain :: Int\nmain = 1\n").unwrap();
@@ -918,7 +918,7 @@ mod tests {
         // not by name, and dropping one from the export list would most likely not compile.
         assert_eq!(
             a,
-            "module A (class ColumnValue, render, defaultAlignment) where\n\nclass ColumnValue v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
+            "module A (class CellDisplay, render, defaultAlignment) where\n\nclass CellDisplay v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
             "{}",
             a
         );

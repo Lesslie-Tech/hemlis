@@ -532,11 +532,11 @@ mod tests {
 
     #[test]
     fn hover_snippet_dedents_short_definitions() {
-        let source = "        lookupSinkSatisfied :: Map StepId (Tuple StarBuck StarBuck) -> StarBuck\n        lookupSinkSatisfied amounts =\n\n          -- trailing comment";
+        let source = "        lookupItemSatisfied :: Map ItemId (Tuple Quantity Quantity) -> Quantity\n        lookupItemSatisfied amounts =\n\n          -- trailing comment";
 
         assert_eq!(
             format_hover_snippet(source, true),
-            "lookupSinkSatisfied :: Map StepId (Tuple StarBuck StarBuck) -> StarBuck\nlookupSinkSatisfied amounts ="
+            "lookupItemSatisfied :: Map ItemId (Tuple Quantity Quantity) -> Quantity\nlookupItemSatisfied amounts ="
         );
     }
 
@@ -2907,29 +2907,29 @@ mod tests {
     #[tokio::test]
     async fn remove_unused_constructors_single_constructor_data() {
         // A single-constructor `data` type (not a newtype, so not Coercible) used only as a type:
-        // dropping `(..)` is safe. Mirrors Money.StarBuck. (PAY-3260)
+        // dropping `(..)` is safe. (PAY-3260)
         assert_code_action(
             indoc! {"
                 === Lib.purs ===
                 module Lib where
 
-                data StarBuck = StarBuck Int
+                data Quantity = Quantity Int
 
                 === Test.purs ===
                 module Test where
 
-                import Lib (StarBuck(..))
+                import Lib (Quantity(..))
                                     ^ RemoveUnusedConstructors
 
-                foo :: StarBuck -> StarBuck
+                foo :: Quantity -> Quantity
                 foo x = x
             "},
             indoc! {"
                 module Test where
 
-                import Lib (StarBuck)
+                import Lib (Quantity)
 
-                foo :: StarBuck -> StarBuck
+                foo :: Quantity -> Quantity
                 foo x = x
             "},
         )
@@ -3936,7 +3936,7 @@ mod tests {
         assert_no_code_action(indoc! {"
                 module Test where
 
-                data Permission = RequiresCounterSignFrom (List UserId)
+                data Permission = RequiresAdditionalOwner (List UserId)
                                                           ^ Remove unnecessary parenthesis
             "})
         .await;
@@ -3947,7 +3947,7 @@ mod tests {
         assert_no_code_action(indoc! {"
                 module Test where
 
-                newtype BankfilesPayableId = BankfilesPayableId (Tuple EndToEndId String)
+                newtype DocumentsRecordsId = DocumentsRecordsId (Tuple TraceKeyId String)
                                                                 ^ Remove unnecessary parenthesis
             "})
         .await;
@@ -5473,8 +5473,8 @@ impl LanguageServer for Backend {
                                 // How similar is this module's name to what the user typed?
                                 // When a namespace qualifier was typed (e.g. `Foo.bar`), use the
                                 // structured alias-match scoring (exact > ends-with > contains >
-                                // PascalCase letter overlap) so that e.g. `Kanon.Table` ranks above
-                                // `Ganon` for qualifier `Kanon`.
+                                // PascalCase letter overlap) so that e.g. `Foo.Table` ranks above
+                                // `Fob` for qualifier `Foo`.
                                 // When a bare name was typed (e.g. `bar`), use edit-distance similarity
                                 // against the export name as a weaker hint (e.g. `Map` for `map`).
                                 let module_sim = if let Some(ns_alias) = ns {

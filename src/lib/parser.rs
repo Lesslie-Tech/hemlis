@@ -2349,12 +2349,12 @@ import A.B.C hiding (foo)
      forall out pkA pkB propsB rowB propsA rowA select
    . GetPk (C pkA N) propsA
   => ReflectArray pkA
-  => HasMagicMapping rowA rowA
-  => AllColumns rowA select
-  => HasMagicSelect propsA rowA select select out
+  => HasFancyMapping rowA rowA
+  => AllEntries rowA select
+  => HasFancySelect propsA rowA select select out
   => GetPk (C pkB N) propsB
   => ReflectArray pkB
-  => HasMagicMapping rowB rowB
+  => HasFancyMapping rowB rowB
   => Table propsA rowA
   -> Table propsB rowB
   -> (Record out -> Record rowB)
@@ -2652,7 +2652,7 @@ a =
     fn minimal_c() {
         assert_snapshot!(p_module(
             r"
-module AccessRight where
+module Entitlement where
 
 f x =
   let
