@@ -294,6 +294,22 @@ impl<'s> Printer<'s> {
         matches!(t, Typ::Paren(..)) && self.typ_would_break(t)
     }
 
+    /// A top-level `->`/`=>` chain (under any `forall`) that would break.
+    /// Its continuation lines only land right in a broken signature, so the
+    /// caller must relocate to `\n:: ` instead of gluing - else they land
+    /// at column 0 and don't parse.
+    fn typ_chain_would_break(&mut self, t: &Typ) -> bool {
+        Self::typ_is_chain(t) && self.typ_would_break(t)
+    }
+
+    fn typ_is_chain(t: &Typ) -> bool {
+        match t {
+            Typ::Arr(..) | Typ::Constrained(..) => true,
+            Typ::Forall(_, t) => Self::typ_is_chain(t),
+            _ => false,
+        }
+    }
+
     /// The `Typ` counterpart of `expr_would_break` - see its doc comment.
     fn typ_would_break(&mut self, t: &Typ) -> bool {
         let comment_idx_before = self.comment_idx;
@@ -775,7 +791,10 @@ impl<'s> Printer<'s> {
     fn print_sig_typ(&mut self, before: Span, typ: &Typ) {
         // Both branches must produce the same shape (`::` glued to `typ` on
         // its own line) or this wouldn't be a stable fixed point on reformat.
-        if Self::breaks_before(before, typ.span()) || self.typ_paren_would_break(typ) {
+        if Self::breaks_before(before, typ.span())
+            || self.typ_paren_would_break(typ)
+            || self.typ_chain_would_break(typ)
+        {
             self.indent_in();
             self.newline();
             self.raw(":: ");
@@ -801,7 +820,10 @@ impl<'s> Printer<'s> {
     /// The `type X = Typ` counterpart of `print_sig_typ` - a type alias's
     /// `=` breaks the same way a signature's `::` does.
     fn print_typ_alias_rhs(&mut self, before: Span, typ: &Typ) {
-        if Self::breaks_before(before, typ.span()) || self.typ_paren_would_break(typ) {
+        if Self::breaks_before(before, typ.span())
+            || self.typ_paren_would_break(typ)
+            || self.typ_chain_would_break(typ)
+        {
             self.raw(" =");
             self.indent_in();
             self.newline();
@@ -2964,6 +2986,83 @@ mod tests {
         let out = fmt(src);
         assert_eq!(out, src);
         assert_idempotent(src);
+    }
+
+    /// `::` on the name's line with the arrow on the next used to print the
+    /// `->` at column 0, which doesn't parse.
+    #[test]
+    fn sig_arrow_chain_broken_after_glued_colons_relocates() {
+        let src = indoc! {"
+            module Foo where
+
+            f :: { a :: Int, b :: Int }
+              -> { a :: Int, b :: Int }
+            f r = r
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                f
+                  :: { a :: Int, b :: Int }
+                  -> { a :: Int, b :: Int }
+                f r = r
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn sig_constraint_chain_broken_after_glued_colons_relocates() {
+        let src = indoc! {"
+            module Foo where
+
+            f :: forall a. Show a => Eq a => a
+              -> Int
+            f _ = 1
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                f
+                  :: forall a
+                   . Show a
+                  => Eq a
+                  => a
+                  -> Int
+                f _ = 1
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn type_alias_arrow_chain_broken_after_glued_equals_relocates() {
+        let src = indoc! {"
+            module Foo where
+
+            type X = Int
+              -> Int
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                type X =
+                  Int
+                  -> Int
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn sig_flat_arrow_chain_stays_glued() {
+        assert_idempotent("module Foo where\n\nf :: Int -> Int\n");
     }
 
     /// A glued `let x = y in` is only for a body that stays flat: when the
