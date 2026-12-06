@@ -15,7 +15,7 @@ use rayon::iter::{
 use crate::{ast, build_builtins, lexer, nr, parser};
 
 /// Imports of one module: alias (or `None` for unqualified) -> source module -> what it brings in.
-pub type Imports = BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Vec<nr::Export>>>;
+pub type Imports = BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, nr::Imported>>;
 
 /// One successfully read and parsed module.
 pub struct ParsedModule {
@@ -37,7 +37,7 @@ pub struct ProjectData {
     pub names: BTreeMap<ast::Ud, String>,
     pub prim: ast::Ud,
     /// Exports per module, including the compiler builtins.
-    pub exports: BTreeMap<ast::Ud, Vec<nr::Export>>,
+    pub exports: BTreeMap<ast::Ud, nr::ExportList>,
     pub imports: BTreeMap<ast::Ud, Imports>,
     /// Per module: every name the module mentions, plus every reference from other modules to
     /// names defined in it.
@@ -78,7 +78,7 @@ enum ParseOutcome {
 #[derive(Default)]
 struct Resolved {
     errors: Vec<nr::NRerrors>,
-    imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Vec<nr::Export>>>,
+    imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, nr::Imported>>,
     references: BTreeMap<nr::Name, BTreeSet<(ast::Span, nr::Sort)>>,
     global_usages: BTreeMap<nr::Name, BTreeSet<(ast::Span, nr::Sort)>>,
     resolved: BTreeMap<(ast::Pos, ast::Pos), nr::Name>,
@@ -94,7 +94,7 @@ type ModuleResult = (Vec<nr::Export>, Resolved);
 struct Sched<'a> {
     modules: &'a [ParsedModule],
     prim: ast::Ud,
-    exports: &'a DashMap<ast::Ud, Vec<nr::Export>>,
+    exports: &'a DashMap<ast::Ud, nr::ExportList>,
     results: Vec<Mutex<Option<ModuleResult>>>,
     /// Modules with this name that have yet to finish.
     left: HashMap<ast::Ud, AtomicUsize>,
@@ -137,7 +137,7 @@ impl<'a> Sched<'a> {
         for &j in &self.by_me[&m.me] {
             let mut slot = self.results[j].lock().unwrap();
             let (module_exports, _) = slot.as_mut().unwrap();
-            self.exports.insert(m.me, std::mem::take(module_exports));
+            self.exports.insert(m.me, std::sync::Arc::new(std::mem::take(module_exports)));
         }
         for &j in self.dependents.get(&m.me).into_iter().flatten() {
             if self.waiting[j].fetch_sub(1, Ordering::AcqRel) == 1 {

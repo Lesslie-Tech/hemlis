@@ -26,7 +26,7 @@ pub fn version() -> String {
     format!("hemlis-{}-{}", hash, date)
 }
 pub fn build_builtins() -> (
-    DashMap<ast::Ud, Vec<nr::Export>>,
+    DashMap<ast::Ud, nr::ExportList>,
     ast::Ud,
     hash::Names,
 ) {
@@ -117,12 +117,16 @@ pub fn build_builtins() -> (
         //
     ];
 
-    let exports = DashMap::new();
+    let mut builtins: BTreeMap<ast::Ud, Vec<nr::Export>> = BTreeMap::new();
     for (s, m, n) in compiler_defines {
-        exports
+        builtins
             .entry(m)
-            .or_insert(Vec::new())
+            .or_default()
             .push(nr::Export::Just(nr::Name(s, m, n, nr::Visibility::Public)))
+    }
+    let exports = DashMap::new();
+    for (m, list) in builtins {
+        exports.insert(m, std::sync::Arc::new(list));
     }
 
     (exports, prim, names)

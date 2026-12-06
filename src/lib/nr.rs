@@ -1,6 +1,7 @@
 use crate::ast::{self, Ast, Pos};
 use dashmap::DashMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use tracing::instrument;
 
 #[derive(
@@ -140,6 +141,46 @@ impl Export {
     }
 }
 
+/// A module's exports. Shared, so a module that imports another whole (most imports) points at its
+/// list instead of holding a copy of it.
+pub type ExportList = Arc<Vec<Export>>;
+
+/// What an import brings in, as the lists it was built from. Iterating goes through them in order.
+#[derive(Debug, Clone, Default)]
+pub struct Imported {
+    lists: Vec<ExportList>,
+    len: usize,
+}
+
+impl Imported {
+    pub fn iter(&self) -> impl Iterator<Item = &Export> {
+        self.lists.iter().flat_map(|l| l.iter())
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn push(&mut self, list: ExportList) {
+        self.len += list.len();
+        self.lists.push(list);
+    }
+
+    /// Everything in `others`, in order, still sharing their lists.
+    pub fn concat<'a>(others: impl IntoIterator<Item = &'a Imported>) -> Imported {
+        let mut out = Imported::default();
+        for o in others {
+            out.lists.extend(o.lists.iter().cloned());
+            out.len += o.len;
+        }
+        out
+    }
+}
+
 /// Where in `N::imports` (module, export, member) an imported name sits; orders like a scan does.
 type ImportPos = (ast::Ud, usize, usize);
 type FxHashMap<K, V> = HashMap<K, V, crate::hash::FxBuild>;
@@ -219,7 +260,7 @@ impl DefineSpans {
 pub struct N<'s> {
     pub me: ast::Ud,
 
-    pub global_exports: &'s DashMap<ast::Ud, Vec<Export>>,
+    pub global_exports: &'s DashMap<ast::Ud, ExportList>,
     pub global_usages: BTreeMap<Name, BTreeSet<(ast::Span, Sort)>>,
 
     pub references: BTreeMap<Name, BTreeSet<(ast::Span, Sort)>>,
@@ -243,7 +284,7 @@ pub struct N<'s> {
 
     pub defines: BTreeMap<Name, DefineSpans>,
     pub locals: Vec<Name>,
-    pub imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Vec<Export>>>,
+    pub imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Imported>>,
     // Lookup index over `imports`: per alias, `(scope, name)` -> the name a scan of `imports` in
     // order (module, then export, then member) would find first. Kept in sync by `add_imported`.
     import_index: FxHashMap<Option<ast::Ud>, ImportsByName>,
@@ -262,7 +303,7 @@ pub struct N<'s> {
 }
 
 impl<'s> N<'s> {
-    pub fn new(me: ast::Ud, global_exports: &'s DashMap<ast::Ud, Vec<Export>>) -> Self {
+    pub fn new(me: ast::Ud, global_exports: &'s DashMap<ast::Ud, ExportList>) -> Self {
         Self {
             me,
             references: BTreeMap::new(),
@@ -337,7 +378,7 @@ impl<'s> N<'s> {
         }
 
         if !names.is_none() {
-            let valid: Vec<Export> = self
+            let valid: ExportList = self
                 .global_exports
                 .get(&from.0 .0)
                 .map(|x| x.value().clone())
@@ -739,7 +780,7 @@ impl<'s> N<'s> {
                         Sort::Export,
                     );
                     self.exports
-                        .append(&mut ns.values().flatten().cloned().collect());
+                        .extend(ns.values().flat_map(|i| i.iter()).cloned());
                 } else {
                     let name = Name(Scope::Module, v.0 .0, v.0 .0, Visibility::Public);
                     self.add_usage(name, v.0 .1, Sort::Export);
@@ -760,7 +801,7 @@ impl<'s> N<'s> {
                         ));
                     } else {
                         for (_, is) in imports.into_iter() {
-                            self.exports.append(&mut is.clone());
+                            self.exports.extend(is.iter().cloned());
                         }
                     }
                 }
@@ -796,7 +837,7 @@ impl<'s> N<'s> {
 
     #[instrument(skip(self))]
     /// Appends `items` to what `from` brings in under `alias`, keeping `import_index` in sync.
-    fn add_imported(&mut self, alias: Option<ast::Ud>, from: ast::Ud, mut items: Vec<Export>) {
+    fn add_imported(&mut self, alias: Option<ast::Ud>, from: ast::Ud, items: ExportList) {
         let entry = self
             .imports
             .get_mut(&alias)
@@ -823,7 +864,7 @@ impl<'s> N<'s> {
                 }
             }
         }
-        entry.append(&mut items);
+        entry.push(items);
     }
 
     fn import(
@@ -874,7 +915,7 @@ impl<'s> N<'s> {
         let global_exports = self.global_exports;
         let guard = global_exports.get(&from.0 .0);
         let exports: &[Export] = guard.as_ref().map_or(&[], |g| g.value().as_slice());
-        let items: Vec<Export> = if names.is_none() {
+        let items: ExportList = if names.is_none() {
             // Only a `hiding` list ever looks names up, so don't index the exports without one.
             let valid: BTreeMap<_, _> = if hiding.is_empty() {
                 BTreeMap::new()
@@ -913,17 +954,25 @@ impl<'s> N<'s> {
                     }
                 })
                 .collect::<BTreeSet<_>>();
-            exports
-                .iter()
-                .filter(|x| hiding.is_empty() || x.names().all(|Name(s, _, n, _)| !hiding.contains(&(s, n))))
-                .cloned()
-                .collect()
+            match guard.as_ref() {
+                // Importing a module whole: share its list.
+                Some(g) if hiding.is_empty() => g.value().clone(),
+                _ => Arc::new(
+                    exports
+                        .iter()
+                        .filter(|x| x.names().all(|Name(s, _, n, _)| !hiding.contains(&(s, n))))
+                        .cloned()
+                        .collect(),
+                ),
+            }
         } else {
-            names
-                .iter()
-                .flatten()
-                .filter_map(|i| self.import_part(i, from.0 .0, exports))
-                .collect()
+            Arc::new(
+                names
+                    .iter()
+                    .flatten()
+                    .filter_map(|i| self.import_part(i, from.0 .0, exports))
+                    .collect(),
+            )
         };
         drop(guard);
         self.add_imported(import_name, from.0 .0, items);

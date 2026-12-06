@@ -100,7 +100,7 @@ struct Backend {
     ud_to_fi: DashMap<ast::Ud, ast::Fi>,
 
     importers: DashMap<ast::Ud, BTreeSet<ast::Ud>>,
-    imports: DashMap<ast::Ud, BTreeMap<Option<ast::Ud>, Vec<Export>>>,
+    imports: DashMap<ast::Ud, BTreeMap<Option<ast::Ud>, nr::Imported>>,
 
     previouse_global_usages: DashMap<ast::Fi, BTreeSet<(Name, ast::Span, nr::Sort)>>,
     // NOTE: Maybe I should remove these clones - but maybe there are bigger fish to fry in this
@@ -111,7 +111,7 @@ struct Backend {
     // here.
     available_locals: DashMap<ast::Fi, BTreeSet<((usize, usize), Option<Name>)>>,
 
-    exports: DashMap<ast::Ud, Vec<Export>>,
+    exports: DashMap<ast::Ud, nr::ExportList>,
     modules: DashMap<ast::Ud, ast::Module>,
     resolved: DashMap<ast::Ud, nr::ResolvedNames>,
     defines: DashMap<Name, nr::DefineSpans>,
@@ -5259,7 +5259,7 @@ impl LanguageServer for Backend {
                         })
                         .collect();
 
-                    let all_exports: BTreeMap<ast::Ud, Vec<nr::Export>> = self
+                    let all_exports: BTreeMap<ast::Ud, nr::ExportList> = self
                         .exports
                         .iter()
                         .map(|x| (*x.key(), x.value().clone()))
@@ -6979,7 +6979,7 @@ impl Backend {
 
         let exports_changed = {
             let new_hash = hash_exports(&exports);
-            let exports_changed = if let Some(old) = self.exports.insert(me, exports) {
+            let exports_changed = if let Some(old) = self.exports.insert(me, exports.into()) {
                 new_hash != hash_exports(&old)
             } else {
                 true
@@ -6997,7 +6997,7 @@ impl Backend {
             let new_imports: BTreeMap<_, _> = n
                 .imports
                 .into_iter()
-                .map(|(k, v)| (k, v.into_values().flatten().collect::<Vec<_>>()))
+                .map(|(k, v)| (k, nr::Imported::concat(v.values())))
                 .collect();
             let old_imports = self
                 .imports
