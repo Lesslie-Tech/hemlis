@@ -111,7 +111,8 @@ impl Export {
 
 /// Where in `N::imports` (module, export, member) an imported name sits; orders like a scan does.
 type ImportPos = (ast::Ud, usize, usize);
-type ImportsByName = HashMap<(Scope, ast::Ud), (ImportPos, Name)>;
+type FxHashMap<K, V> = HashMap<K, V, crate::hash::FxBuild>;
+type ImportsByName = FxHashMap<(Scope, ast::Ud), (ImportPos, Name)>;
 
 // Deliberately not `Copy` so you always use it right
 #[derive(Debug)]
@@ -214,7 +215,7 @@ pub struct N<'s> {
     pub imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Vec<Export>>>,
     // Lookup index over `imports`: per alias, `(scope, name)` -> the name a scan of `imports` in
     // order (module, then export, then member) would find first. Kept in sync by `add_imported`.
-    import_index: HashMap<Option<ast::Ud>, ImportsByName>,
+    import_index: FxHashMap<Option<ast::Ud>, ImportsByName>,
 
     // Term-scope names declared as members of a `class`: used through instances, not by name, so
     // `no-unused-exports` must never report them and `--fix` must never drop them from the
@@ -245,7 +246,7 @@ impl<'s> N<'s> {
             newtypes: BTreeSet::new(),
             derived_types: BTreeSet::new(),
             imports: BTreeMap::new(),
-            import_index: HashMap::new(),
+            import_index: FxHashMap::default(),
             defines: BTreeMap::new(),
             locals: Vec::new(),
             class_members: BTreeSet::new(),
@@ -771,6 +772,8 @@ impl<'s> N<'s> {
             .expect("Checked earlier");
         let base = entry.len();
         let index = self.import_index.entry(alias).or_default();
+        // Growing a table rehashes every name in it; most imports bring in many.
+        index.reserve(items.len());
         for (i, item) in items.iter().enumerate() {
             for (j, name) in item.names().enumerate() {
                 let Name(s, _, u, _) = name;
