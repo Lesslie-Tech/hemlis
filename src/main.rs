@@ -102,10 +102,11 @@ struct Backend {
     importers: DashMap<ast::Ud, BTreeSet<ast::Ud>>,
     imports: DashMap<ast::Ud, BTreeMap<Option<ast::Ud>, nr::Imported>>,
 
-    previouse_global_usages: DashMap<ast::Fi, BTreeSet<(Name, ast::Span, nr::Sort)>>,
-    // NOTE: Maybe I should remove these clones - but maybe there are bigger fish to fry in this
-    // codebase.
-    previouse_defines: DashMap<ast::Fi, BTreeSet<(Name, nr::DefineSpans)>>,
+    /// The names each file uses from other modules, so its usages can be found in `references`
+    /// again when it changes. Sorted.
+    used_in_file: DashMap<ast::Fi, Vec<Name>>,
+    /// The names each file defines (the spans are in `defines`). Sorted.
+    defined_in_file: DashMap<ast::Fi, Vec<Name>>,
 
     // The option here should always be Some - but `None` lets us do a better partition search
     // here.
@@ -832,8 +833,8 @@ mod tests {
             importers: Default::default(),
             imports: Default::default(),
             available_locals: Default::default(),
-            previouse_defines: Default::default(),
-            previouse_global_usages: Default::default(),
+            used_in_file: Default::default(),
+            defined_in_file: Default::default(),
             exports,
             modules: Default::default(),
             resolved: Default::default(),
@@ -4714,13 +4715,15 @@ impl LanguageServer for Backend {
     ) -> Result<Option<WorkspaceSymbolResponse>> {
         self.await_scanned().await;
         let mut symbols = Vec::new();
-        for i in self.previouse_defines.iter() {
+        for i in self.defined_in_file.iter() {
             let fi = i.key();
-            let names = i.value();
-            for (Name(scope, ns, n, vis), at) in names.iter() {
+            for name in i.value().iter() {
+                let Name(scope, ns, n, vis) = name;
                 if *vis != Visibility::Public {
                     continue;
                 }
+                let Some(at) = self.defines.get(name) else { continue };
+                let at = at.value();
                 let n = self.name_(n);
                 let ns = self.name_(ns);
                 if Some(fi) != at.name.fi().as_ref() {
@@ -4785,12 +4788,13 @@ impl LanguageServer for Backend {
         } else {
             return Err(error(line!(), "File not loaded"));
         };
-        if let Some(names) = self.previouse_defines.try_get(&fi_inner).try_unwrap() {
-            for (Name(scope, _, n, vis), at) in names.iter() {
-                let at = at.name;
+        if let Some(names) = self.defined_in_file.try_get(&fi_inner).try_unwrap() {
+            for name in names.iter() {
+                let Name(scope, _, n, vis) = name;
                 if *vis != Visibility::Public {
                     continue;
                 }
+                let Some(at) = self.defines.get(name).map(|d| d.name) else { continue };
                 let fi = if let Some(fi) = at.fi() { fi } else { continue };
                 let name = match self.names.try_get(n).try_unwrap() {
                     Some(n) => n.clone(),
@@ -6940,40 +6944,31 @@ impl Backend {
         }
 
         {
-            let new = defines.into_iter().collect::<BTreeSet<_>>();
+            let new_names: Vec<Name> = defines.keys().copied().collect();
             let old = self
-                .previouse_defines
-                .insert(fi, new.clone())
+                .defined_in_file
+                .insert(fi, new_names.clone())
                 .unwrap_or_default();
-
-            // Technically, we only need to remove the names which are not just deleted and not
-            // moved. But this is easier to reason about.
-            for (name, _) in old.difference(&new) {
-                self.defines.remove(name);
+            // Overwrite first and drop what is gone after, so a name that stays is never missing.
+            for (name, spans) in defines {
+                self.defines.insert(name, spans);
             }
-            for (name, pos) in new.difference(&old) {
-                self.defines.insert(*name, pos.clone());
+            for name in old.iter().filter(|n| new_names.binary_search(n).is_err()) {
+                self.defines.remove(name);
             }
         }
 
         {
-            let new = global_usages
-                .into_iter()
-                .flat_map(|(name, xx)| xx.into_iter().map(move |(pos, sort)| (name, pos, sort)))
-                .collect::<BTreeSet<_>>();
             let old = self
-                .previouse_global_usages
-                .insert(fi, new.clone())
+                .used_in_file
+                .insert(fi, global_usages.keys().copied().collect())
                 .unwrap_or_default();
-            for (name, pos, sort) in old.difference(&new) {
-                self.remove_reference(name, &(*pos, *sort));
-            }
-
-            for (name, pos, sort) in new.difference(&old) {
+            for (name, usages) in &global_usages {
                 let mut e = self.references.entry(name.1).or_default();
-                e.entry(*name)
-                    .or_default()
-                    .insert((*pos, *sort));
+                replace_file_entries(e.entry(*name).or_default(), fi, usages);
+            }
+            for name in old.iter().filter(|n| !global_usages.contains_key(n)) {
+                self.forget_file_references(name, fi);
             }
         }
 
@@ -7033,12 +7028,12 @@ impl Backend {
         Some((exports_changed, n.me))
     }
 
-    /// Forget one reference to `name`, dropping the entry once nothing refers to it.
-    fn remove_reference(&self, name: &Name, at: &(ast::Span, nr::Sort)) {
+    /// Forget everything `fi` refers to `name` with, dropping the entry once nothing refers to it.
+    fn forget_file_references(&self, name: &Name, fi: ast::Fi) {
         if let Some(mut e) = self.references.get_mut(&name.1)
             && let Some(set) = e.get_mut(name)
         {
-            set.remove(at);
+            replace_file_entries(set, fi, &BTreeSet::new());
             if set.is_empty() {
                 e.remove(name);
             }
@@ -7337,14 +7332,14 @@ impl Backend {
         self.available_locals.remove(&fi);
         LINE_INDEX.remove(&fi);
 
-        if let Some((_, old)) = self.previouse_defines.remove(&fi) {
-            for (name, _) in old.iter() {
+        if let Some((_, old)) = self.defined_in_file.remove(&fi) {
+            for name in old.iter() {
                 self.defines.remove(name);
             }
         }
-        if let Some((_, old)) = self.previouse_global_usages.remove(&fi) {
-            for (name, pos, sort) in old.iter() {
-                self.remove_reference(name, &(*pos, *sort));
+        if let Some((_, old)) = self.used_in_file.remove(&fi) {
+            for name in old.iter() {
+                self.forget_file_references(name, fi);
             }
         }
 
@@ -7377,6 +7372,26 @@ impl Backend {
         self.importers.remove(&me);
         to_notify
     }
+}
+
+/// Make `fi`'s part of `set` equal `new`, leaving the rest alone. Spans order by file first, so a
+/// file's entries sit together.
+fn replace_file_entries(
+    set: &mut BTreeSet<(ast::Span, nr::Sort)>,
+    fi: ast::Fi,
+    new: &BTreeSet<(ast::Span, nr::Sort)>,
+) {
+    let start = (ast::Span::known(fi, (0, 0), (0, 0)), nr::Sort::Def);
+    let gone: Vec<_> = set
+        .range(start..)
+        .take_while(|(s, _)| s.fi() == Some(fi))
+        .filter(|x| !new.contains(x))
+        .copied()
+        .collect();
+    for x in &gone {
+        set.remove(x);
+    }
+    set.extend(new.iter().copied());
 }
 
 fn hash_exports(exports: &[Export]) -> u64 {
@@ -7548,8 +7563,8 @@ async fn main() {
 
         available_locals: DashMap::new(),
 
-        previouse_defines: DashMap::new(),
-        previouse_global_usages: DashMap::new(),
+        used_in_file: DashMap::new(),
+        defined_in_file: DashMap::new(),
 
         exports,
         modules: DashMap::new(),
