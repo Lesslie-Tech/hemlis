@@ -328,7 +328,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn is_used(&self, name: &Name) -> bool {
         (if let Some(usages) = self.references.get(name) {
             usages.iter().any(|(_, sort)| sort.is_ref())
@@ -341,7 +341,7 @@ impl<'s> N<'s> {
         })
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn check_imports(
         &mut self,
         ast::ImportDecl {
@@ -526,12 +526,12 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn push(&mut self) -> Sf {
         Sf(self.locals.len())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn pop(&mut self, Sf(l): Sf, end: ast::Span) {
         for n in self.locals.iter().skip(l) {
             if n.scope() != Scope::Type
@@ -557,7 +557,7 @@ impl<'s> N<'s> {
         self.locals.truncate(l)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn def(&mut self, word: ast::Span, entire: ast::Span, name: Name, ignore_error: bool) {
         match self.defines.entry(name) {
             std::collections::btree_map::Entry::Vacant(v) => {
@@ -577,7 +577,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn def_global(
         &mut self,
         scope: Scope,
@@ -590,7 +590,7 @@ impl<'s> N<'s> {
         self.def(word, entire, name, is_redecl)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn def_local(&mut self, scope: Scope, u: ast::Ud, word: ast::Span, entire: ast::Span) {
         let name = Name(scope, self.me, u, Visibility::Private(entire.lo_compact()));
         self.locals.push(name);
@@ -598,7 +598,7 @@ impl<'s> N<'s> {
         self.def(word, entire, name, false)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn add_usage(&mut self, name: Name, word: ast::Span, sort: Sort) {
         self.resolved.insert((word.lo(), word.hi()), name);
         self.record_usage(name, word, sort);
@@ -631,7 +631,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn resolve(&mut self, scope: Scope, m: Option<ast::Ud>, n: ast::S<ast::Ud>) -> Option<Name> {
         let s = n.1;
         let n = n.0;
@@ -643,7 +643,7 @@ impl<'s> N<'s> {
         found
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn resolveq(&mut self, scope: Scope, m: Option<ast::Qual>, n: ast::S<ast::Ud>) -> Option<Name> {
         let s = n.span().merge(m.span());
         match m {
@@ -663,7 +663,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn find_local(&self, ss: Scope, n: ast::Ud) -> Option<Name> {
         self.locals
             .iter()
@@ -671,7 +671,7 @@ impl<'s> N<'s> {
             .copied()
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     // For `A.B.C.foo` does `A.B.C` resolve to the module - or does it resolve to `foo`?
     fn resolve_inner(&self, ss: Scope, m: Option<ast::Ud>, n: ast::Ud) -> Option<Name> {
         // NOTE: There's a strict hirarcy in purs where names are resolved
@@ -696,7 +696,7 @@ impl<'s> N<'s> {
             .map(|(_, name)| *name)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn export(&mut self, ex: &ast::Export) {
         use Export::*;
         match ex {
@@ -809,7 +809,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn export_self(&mut self) {
         self.self_is_exported = true;
         let cs: BTreeSet<_> = self.constructors.values().flatten().collect();
@@ -835,7 +835,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     /// Appends `items` to what `from` brings in under `alias`, keeping `import_index` in sync.
     fn add_imported(&mut self, alias: Option<ast::Ud>, from: ast::Ud, items: ExportList) {
         let entry = self
@@ -978,7 +978,7 @@ impl<'s> N<'s> {
         self.add_imported(import_name, from.0 .0, items);
     }
 
-    #[instrument(skip(self, valid))]
+    #[instrument(level = "trace", skip(self, valid))]
     fn import_part(&mut self, i: &ast::Import, from: ast::Ud, valid: &[Export]) -> Option<Export> {
         let mut export_as = |scope: Scope, x: ast::Ud, s: ast::Span| -> Option<Export> {
             if let out @ Some(_) = valid.iter().find_map(|n| match n {
@@ -1065,7 +1065,7 @@ impl<'s> N<'s> {
         })
     }
 
-    #[instrument(skip(self, dec))]
+    #[instrument(level = "trace", skip(self, dec))]
     // NOTE: This is needs to be split into two passes - one for the initial declarations and
     // one for inner declarations - since there is no order here. One could also push these
     // references first and check them later - saying where the same declaration is used in e.g
@@ -1161,7 +1161,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, d))]
+    #[instrument(level = "trace", skip(self, d))]
     fn decl_body(&mut self, d: &ast::Decl) {
         // TODO: Kind signatures
         match d {
@@ -1292,7 +1292,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, a))]
+    #[instrument(level = "trace", skip(self, a))]
     fn inst_head(&mut self, a @ ast::InstHead(cs, d, ts): &ast::InstHead) -> Option<Name> {
         for t in ts.iter() {
             self.typ_define_vars(t);
@@ -1313,7 +1313,7 @@ impl<'s> N<'s> {
         self.resolveq(Class, d.0, d.1 .0)
     }
 
-    #[instrument(skip(self, b))]
+    #[instrument(level = "trace", skip(self, b))]
     fn inst_binding(&mut self, b: &ast::InstBinding, u: Option<Name>) {
         // TODO: Check if these names actually are exported from whence they came
         let l = match b {
@@ -1338,7 +1338,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, e))]
+    #[instrument(level = "trace", skip(self, e))]
     fn guarded_expr(&mut self, e: &ast::GuardedExpr) {
         match e {
             ast::GuardedExpr::Unconditional(e) => self.expr(e),
@@ -1363,7 +1363,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, e))]
+    #[instrument(level = "trace", skip(self, e))]
     fn expr(&mut self, e: &ast::Expr) {
         match e {
             ast::Expr::Typed(e, t) => {
@@ -1539,7 +1539,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, r))]
+    #[instrument(level = "trace", skip(self, r))]
     fn record_update(&mut self, r: &ast::RecordUpdate) {
         match r {
             ast::RecordUpdate::Leaf(_, e) => {
@@ -1553,7 +1553,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, ls))]
+    #[instrument(level = "trace", skip(self, ls))]
     fn let_binders(&mut self, ls: &[ast::LetBinding]) {
         let grouped = group_by(ls.iter(), |d: &ast::LetBinding| d.ud());
         for vs in grouped.values() {
@@ -1611,7 +1611,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, b))]
+    #[instrument(level = "trace", skip(self, b))]
     fn binder(&mut self, b: &ast::Binder) {
         match b {
             ast::Binder::Typed(b, t) => {
@@ -1670,7 +1670,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, ts))]
+    #[instrument(level = "trace", skip(self, ts))]
     fn constraint(&mut self, ast::Constraint(c, ts): &ast::Constraint) {
         self.resolveq(Class, c.0, c.1 .0);
         for t in ts.iter() {
@@ -1678,7 +1678,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, t))]
+    #[instrument(level = "trace", skip(self, t))]
     fn typ_define_vars(&mut self, t: &ast::Typ) {
         match t {
             ast::Typ::Wildcard(_)
@@ -1739,7 +1739,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, t))]
+    #[instrument(level = "trace", skip(self, t))]
     fn typ(&mut self, t: &ast::Typ) {
         match t {
             ast::Typ::Wildcard(_) => (),
@@ -1808,7 +1808,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, xs))]
+    #[instrument(level = "trace", skip(self, xs))]
     fn typ_var_bindings(&mut self, xs: &[ast::TypVarBinding]) {
         for ast::TypVarBinding(x, k, _) in xs {
             self.def_local(Type, x.0 .0, x.0 .1, x.0 .1);
@@ -1818,7 +1818,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, f))]
+    #[instrument(level = "trace", skip(self, f))]
     fn label(&mut self, f: ast::Label) {
         self.add_usage(
             Name(Scope::Label, ast::Ud::zero(), f.0 .0, Visibility::Public),
