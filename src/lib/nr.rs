@@ -383,11 +383,13 @@ impl<'s> N<'s> {
                                         && !self.derived_types.contains(&proper_name.0.0)
                                     {
                                         is_entire_thing_unused = false;
-                                        let del_span = match (&proper_name.0 .1, all_span) {
-                                            (
-                                                ast::Span::Known(fi, _, name_hi),
-                                                ast::Span::Known(_, _, all_hi),
-                                            ) => ast::Span::Known(*fi, *name_hi, *all_hi),
+                                        let del_span = match (
+                                            proper_name.0 .1.parts(),
+                                            all_span.parts(),
+                                        ) {
+                                            (Some((fi, _, name_hi)), Some((_, _, all_hi))) => {
+                                                ast::Span::known(fi, name_hi, all_hi)
+                                            }
                                             _ => *all_span,
                                         };
                                         // Anchor the diagnostic/action over the whole `Type(..)`

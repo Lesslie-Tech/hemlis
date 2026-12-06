@@ -58,15 +58,15 @@ pub fn compute(project: &ProjectData, ctx: &Context) -> Liveness {
                 }
                 let all = std::iter::once(d.name).chain(d.sig).chain(d.body.iter().copied());
                 for span in all {
-                    if let ast::Span::Known(_, lo, hi) = span {
+                    if let Some((_, lo, hi)) = span.parts() {
                         spans.push((lo, hi, *name));
                     }
                 }
             }
         }
         spans.sort();
-        let header = m.module.0.as_ref().and_then(|h| match (h.5, h.6) {
-            (ast::Span::Known(_, lo, _), ast::Span::Known(_, _, hi)) => Some((lo, hi)),
+        let header = m.module.0.as_ref().and_then(|h| match (h.5.parts(), h.6.parts()) {
+            (Some((_, lo, _)), Some((_, _, hi))) => Some((lo, hi)),
             _ => None,
         });
         let mut max_hi = Vec::with_capacity(spans.len());

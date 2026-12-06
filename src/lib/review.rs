@@ -384,7 +384,7 @@ fn import_fix(project: &ProjectData, e: &nr::NRerrors) -> Option<Vec<Edit>> {
                     Some(next) => (span.lo(), next.lo()),
                     None => (spans[i - 1].hi(), span.hi()),
                 };
-                return Some(vec![Edit::Replace(ast::Span::Known(fi, lo, hi), String::new())]);
+                return Some(vec![Edit::Replace(ast::Span::known(fi, lo, hi), String::new())]);
             }
             None
         }

@@ -293,7 +293,7 @@ fn lex_comments(content: &str, fi: Fi) -> Vec<SourceToken<'_>> {
             }
             Ok(Token::LineComment(_) | Token::BlockComment(_)) => {
                 let span =
-                    Span::Known(fi, (line, s.start - start_indent), (line_after, s.end - end_indent));
+                    Span::known(fi, (line, s.start - start_indent), (line_after, s.end - end_indent));
                 comments.push((t, span));
             }
             _ => {}
@@ -355,7 +355,7 @@ fn lex_tokens(content: &str, fi: Fi) -> Vec<SourceToken<'_>> {
             indent
         };
 
-        let span = Span::Known(fi, (line, s.start - start_indent), (line_after, s.end - end_indent));
+        let span = Span::known(fi, (line, s.start - start_indent), (line_after, s.end - end_indent));
         match t {
             Ok(Token::Indent(at)) => {
                 // We need to know the indentation of every token - even if there are tokens before it.
@@ -390,7 +390,7 @@ fn lex_tokens(content: &str, fi: Fi) -> Vec<SourceToken<'_>> {
         }
         line = line_after;
     }
-    let last_span = Span::Known(fi, (line, 0), (line, 0));
+    let last_span = Span::known(fi, (line, 0), (line, 0));
     for (s, d) in state.iter() {
         if d.is_indented() && *s != (0, 0) {
             out.push((Ok(Token::LayEnd), last_span));
@@ -956,8 +956,8 @@ mod tests {
                 "Ok(BlockComment(\"{- block -}\"))".to_string(),
             ]
         );
-        assert_eq!(comments[0].1, Span::Known(Fi(0), (0, 8), (0, 13)));
-        assert_eq!(comments[1].1, Span::Known(Fi(0), (1, 0), (1, 11)));
+        assert_eq!(comments[0].1, Span::known(Fi(0), (0, 8), (0, 13)));
+        assert_eq!(comments[1].1, Span::known(Fi(0), (1, 0), (1, 11)));
     }
 
     #[test]

@@ -10,17 +10,84 @@ use std::{
 )]
 pub struct Fi(pub usize);
 
-#[derive(
-    Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Hash, serde::Deserialize, serde::Serialize,
-)]
-pub enum Span {
+/// A range in a file. Every AST node and every stored reference carries one, so it is kept small:
+/// line and column are `u32` (a document can't have 2^32 lines) and `Zero` is `fi == usize::MAX`
+/// instead of a tag. Field order makes the derived ordering match the old `Known | Zero` enum:
+/// by file, then start, then end, with `Zero` last.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(from = "SpanRepr", into = "SpanRepr")]
+pub struct Span {
+    fi: usize,
+    lo: (u32, u32),
+    hi: (u32, u32),
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+enum SpanRepr {
     Known(Fi, (usize, usize), (usize, usize)),
     Zero,
 }
 
+impl From<Span> for SpanRepr {
+    fn from(s: Span) -> Self {
+        match s.parts() {
+            Some((fi, lo, hi)) => SpanRepr::Known(fi, lo, hi),
+            None => SpanRepr::Zero,
+        }
+    }
+}
+
+impl From<SpanRepr> for Span {
+    fn from(r: SpanRepr) -> Self {
+        match r {
+            SpanRepr::Known(fi, lo, hi) => Span::known(fi, lo, hi),
+            SpanRepr::Zero => Span::Zero,
+        }
+    }
+}
+
+// Prints like the enum it replaced, so tree dumps and test snapshots are unchanged.
+impl std::fmt::Debug for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        SpanRepr::from(*self).fmt(f)
+    }
+}
+
 pub type Pos = (usize, usize);
 
+fn narrow((l, c): Pos) -> (u32, u32) {
+    (
+        u32::try_from(l).unwrap_or(u32::MAX),
+        u32::try_from(c).unwrap_or(u32::MAX),
+    )
+}
+
+fn widen((l, c): (u32, u32)) -> Pos {
+    (l as usize, c as usize)
+}
+
 impl Span {
+    #[allow(non_upper_case_globals)]
+    pub const Zero: Span = Span {
+        fi: usize::MAX,
+        lo: (0, 0),
+        hi: (0, 0),
+    };
+
+    pub fn known(fi: Fi, lo: Pos, hi: Pos) -> Self {
+        debug_assert!(fi.0 != usize::MAX);
+        Span {
+            fi: fi.0,
+            lo: narrow(lo),
+            hi: narrow(hi),
+        }
+    }
+
+    /// The file and the start and end of a span that has a location.
+    pub fn parts(&self) -> Option<(Fi, Pos, Pos)> {
+        (self.fi != usize::MAX).then(|| (Fi(self.fi), widen(self.lo), widen(self.hi)))
+    }
+
     pub fn zero() -> Self {
         Span::Zero
     }
@@ -34,65 +101,54 @@ impl Span {
     }
 
     pub fn merge(self, other: Self) -> Self {
-        use Span::*;
-        match (self, other) {
-            (Known(a_fi, a_lo, a_hi), Known(b_fi, b_lo, b_hi)) => {
+        match (self.parts(), other.parts()) {
+            (Some((a_fi, a_lo, a_hi)), Some((b_fi, b_lo, b_hi))) => {
                 assert_eq!(a_fi, b_fi);
-                let lo = a_lo.min(b_lo);
-                let hi = a_hi.max(b_hi);
-                Known(a_fi, lo, hi)
+                Span::known(a_fi, a_lo.min(b_lo), a_hi.max(b_hi))
             }
-            (a @ Known(..), Zero) | (Zero, a @ Known(..)) => a,
+            (Some(_), None) => self,
+            (None, Some(_)) => other,
             _ => self,
         }
     }
 
     pub fn fi(&self) -> Option<Fi> {
-        match self {
-            Span::Known(fi, ..) => Some(*fi),
-            Span::Zero => None,
-        }
+        self.parts().map(|(fi, ..)| fi)
     }
 
     pub fn lo(&self) -> Pos {
-        match self {
-            Span::Known(_, lo, _) => *lo,
-            Span::Zero => (0, 0),
-        }
+        widen(self.lo)
     }
 
     pub fn hi(&self) -> Pos {
-        match self {
-            Span::Known(_, _, hi) => *hi,
-            Span::Zero => (0, 0),
-        }
+        widen(self.hi)
     }
 
     pub fn and_one_more_char(self) -> Self {
-        match self {
-            Span::Known(fi, lo, hi) => Span::Known(fi, lo, (hi.0, hi.1 + 1)),
-            Span::Zero => Span::Zero,
+        match self.parts() {
+            Some((fi, lo, hi)) => Span::known(fi, lo, (hi.0, hi.1 + 1)),
+            None => Span::Zero,
         }
     }
 
     pub fn next_line(self) -> Self {
-        match self {
-            Span::Known(fi, lo, hi) => Span::Known(fi, (hi.0 + 1, 0), (hi.0 + 1, 99999)),
-            Span::Zero => Span::Zero,
+        match self.parts() {
+            Some((fi, _, hi)) => Span::known(fi, (hi.0 + 1, 0), (hi.0 + 1, 99999)),
+            None => Span::Zero,
         }
     }
 
     pub fn entire_line(&self) -> Self {
-        match self {
-            Span::Known(fi, lo, hi) => Span::Known(*fi, (lo.0, 0), (hi.0, hi.1 + 99999)),
-            Span::Zero => *self,
+        match self.parts() {
+            Some((fi, lo, hi)) => Span::known(fi, (lo.0, 0), (hi.0, hi.1 + 99999)),
+            None => *self,
         }
     }
 
     pub fn right_before(&self) -> Self {
-        match self {
-            Span::Known(fi, lo, _) => Span::Known(*fi, *lo, *lo),
-            Span::Zero => Span::Zero,
+        match self.parts() {
+            Some((fi, lo, _)) => Span::known(fi, lo, lo),
+            None => Span::Zero,
         }
     }
 
@@ -112,7 +168,7 @@ impl Span {
 
     pub fn from_to(lo: Span, hi: Span) -> Span {
         assert!(lo.fi() == hi.fi() && hi.fi().is_some());
-        Span::Known(lo.fi().unwrap(), lo.lo(), hi.hi())
+        Span::known(lo.fi().unwrap(), lo.lo(), hi.hi())
     }
 
     pub fn lines(&self) -> (usize, usize) {
@@ -120,9 +176,9 @@ impl Span {
     }
 
     pub fn trim_end(&self) -> Span {
-        match self {
-            Span::Known(fi, lo, hi) => Span::Known(*fi, *lo, (hi.0, hi.1 - 1)),
-            Span::Zero => Span::Zero,
+        match self.parts() {
+            Some((fi, lo, hi)) => Span::known(fi, lo, (hi.0, hi.1 - 1)),
+            None => Span::Zero,
         }
     }
 }

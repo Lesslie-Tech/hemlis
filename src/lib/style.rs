@@ -841,7 +841,7 @@ fn build_hoist_let_fix(do_expr: &ast::Expr, source: &str, starts: &[usize]) -> O
     let fi = do_span.fi()?;
 
     let blank = |lo: ast::Pos, hi: ast::Pos| {
-        source_text_with_starts(source, starts, &Span::Known(fi, lo, hi))
+        source_text_with_starts(source, starts, &Span::known(fi, lo, hi))
             .is_some_and(|t| t.trim().is_empty())
     };
     if !blank(kw.hi(), let_span.lo()) || !blank(let_span.hi(), rest_span.lo()) {
@@ -852,14 +852,14 @@ fn build_hoist_let_fix(do_expr: &ast::Expr, source: &str, starts: &[usize]) -> O
     }
 
     let do_col = do_span.lo().1;
-    let header = source_text_with_starts(source, starts, &Span::Known(fi, do_span.lo(), kw.hi()))?;
+    let header = source_text_with_starts(source, starts, &Span::known(fi, do_span.lo(), kw.hi()))?;
     let binds_span = binds.span();
     let binds_text = source_text_with_starts(source, starts, &binds_span)?;
     let binds_re = reindent_block(binds_text, binds_span.lo().1, do_col + 2);
     let rest_text = source_text_with_starts(
         source,
         starts,
-        &Span::Known(fi, rest_span.lo(), do_span.hi()),
+        &Span::known(fi, rest_span.lo(), do_span.hi()),
     )?;
     let indent = " ".repeat(do_col);
     let rest_indent = " ".repeat(rest_span.lo().1);
@@ -1154,7 +1154,7 @@ fn qualifier_rename_edits(
         }
         let lo = byte_to_pos(starts, byte_span.start);
         let hi = byte_to_pos(starts, byte_span.start + old.len());
-        edits.push((Span::Known(fi, lo, hi), new.to_string()));
+        edits.push((Span::known(fi, lo, hi), new.to_string()));
     }
     Some(edits)
 }
@@ -1869,7 +1869,7 @@ fn check_docstring_comments(
             continue;
         };
         let (line, col) = byte_to_pos(starts, byte_span.start);
-        let span = Span::Known(fi, (line, col), (line, col + prefix_len));
+        let span = Span::known(fi, (line, col), (line, col + prefix_len));
         out.push(StyleDiagnostic {
             rule: rule_names::DOCSTRING_FORMAT,
             cursor_span: span,

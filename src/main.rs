@@ -5138,7 +5138,7 @@ impl LanguageServer for Backend {
         for (_, f) in fixables.iter() {
             match f {
                 Fixable::DeleteUnusedImport(at) => {
-                    let is_entire_line = matches!(at, ast::Span::Known(_, (_, 0), _));
+                    let is_entire_line = matches!(at.parts(), Some((_, (_, 0), _)));
                     if is_entire_line {
                         delete_all.push(span_to_range(&at.and_one_more_char()));
                     } else {
