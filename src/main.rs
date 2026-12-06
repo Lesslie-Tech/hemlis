@@ -108,6 +108,11 @@ struct Backend {
     fi_to_version: DashMap<ast::Fi, Option<i32>>,
     ud_to_fi: DashMap<ast::Ud, ast::Fi>,
 
+    /// Per module: the modules it imports itself (not those its names merely come from through a
+    /// re-export). Its resolution depends on their exports and nothing else of theirs.
+    imported_modules: DashMap<ast::Ud, BTreeSet<ast::Ud>>,
+    /// The other way round: who imports a module itself. These are re-resolved when its exports
+    /// change.
     importers: DashMap<ast::Ud, BTreeSet<ast::Ud>>,
     imports: DashMap<ast::Ud, BTreeMap<Option<ast::Ud>, nr::Imported>>,
 
@@ -847,6 +852,7 @@ mod tests {
             ud_to_fi: Default::default(),
             uri_to_fi: Default::default(),
             fi_to_version: Default::default(),
+            imported_modules: Default::default(),
             importers: Default::default(),
             imports: Default::default(),
             available_locals: Default::default(),
@@ -7006,40 +7012,27 @@ impl Backend {
         };
 
         {
+            let new_imported: BTreeSet<ast::Ud> = n
+                .imports
+                .values()
+                .flat_map(|from| from.keys().copied())
+                .filter(|from| *from != me)
+                .collect();
             let new_imports: BTreeMap<_, _> = n
                 .imports
                 .into_iter()
                 .map(|(k, v)| (k, nr::Imported::concat(v.values())))
                 .collect();
-            let old_imports = self
-                .imports
-                .insert(me, new_imports.clone())
+            self.imports.insert(me, new_imports);
+            let old_imported = self
+                .imported_modules
+                .insert(me, new_imported.clone())
                 .unwrap_or_default();
-            let new_imports = new_imports
-                .values()
-                .flat_map(|x| {
-                    x.iter()
-                        .flat_map(|x| x.to_names().into_iter().map(|x| x.module()))
-                })
-                .collect::<BTreeSet<ast::Ud>>();
-            let old_imports = old_imports
-                .values()
-                .flat_map(|x| {
-                    x.iter()
-                        .flat_map(|x| x.to_names().into_iter().map(|x| x.module()))
-                })
-                .collect::<BTreeSet<ast::Ud>>();
-            for x in old_imports.difference(&new_imports) {
-                self.importers
-                    .entry(*x)
-                    .or_default()
-                    .remove(&me);
+            for x in old_imported.difference(&new_imported) {
+                self.importers.entry(*x).or_default().remove(&me);
             }
-            for x in new_imports.difference(&old_imports) {
-                self.importers
-                    .entry(*x)
-                    .or_default()
-                    .insert(me);
+            for x in new_imported.difference(&old_imported) {
+                self.importers.entry(*x).or_default().insert(me);
             }
         }
         Some((exports_changed, n.me))
@@ -7067,7 +7060,6 @@ impl Backend {
         // TODO: This can be way way smarter, currently it only runs on changed exports.
         // Some exteions include: Lineage tracking - saying letting me know what parts actually
         // changed.
-        let name = Name(Scope::Module, me, me, Visibility::Public);
         let mut to_notify = Vec::new();
         let mut checked = BTreeSet::new();
         let mut to_check: BTreeSet<ast::Ud> = self
@@ -7094,18 +7086,14 @@ impl Backend {
                     let fi = *self.ud_to_fi.try_get(x).try_unwrap()?;
                     let version = *self.fi_to_version.try_get(&fi).try_unwrap()?;
                     tracing::debug!("RESOLVING {:?} {}", x, to_check.len());
-                    let _ = self.resolve_module(m, fi, version);
+                    let exports_changed = self
+                        .resolve_module(m, fi, version)
+                        .is_some_and(|(changed, _)| changed);
                     Some((
                         **x,
-                        if self
-                            .exports
-                            .try_get(x)
-                            .try_unwrap()
-                            .map(|ex| ex.iter().any(|x| x.contains(name)))
-                            .unwrap_or(false)
-                        {
-                            tracing::debug!("REEXPORT {:?} {}", x, to_check.len());
-                            // It's a re-export which means we need to check everything that imports this as well!
+                        if exports_changed {
+                            tracing::debug!("EXPORTS CHANGED {:?} {}", x, to_check.len());
+                            // Whatever imports this module sees different exports as well.
                             self.importers
                                 .try_get(x)
                                 .try_unwrap()
@@ -7303,6 +7291,11 @@ impl Backend {
                         self.exports.remove(&old_me);
                         self.resolved.remove(&old_me);
                         self.imports.remove(&old_me);
+                        if let Some((_, old)) = self.imported_modules.remove(&old_me) {
+                            for x in old {
+                                self.importers.entry(x).or_default().remove(&old_me);
+                            }
+                        }
                         self.importers.remove(&old_me);
                         self.references.remove(&old_me);
                     }
@@ -7373,12 +7366,9 @@ impl Backend {
         self.resolved.remove(&me);
         self.references.remove(&me);
 
-        if let Some((_, old_imports)) = self.imports.remove(&me) {
-            let old_imports = old_imports
-                .values()
-                .flat_map(|x| x.iter().flat_map(|x| x.to_names().into_iter().map(|x| x.module())))
-                .collect::<BTreeSet<ast::Ud>>();
-            for x in old_imports {
+        self.imports.remove(&me);
+        if let Some((_, old)) = self.imported_modules.remove(&me) {
+            for x in old {
                 self.importers.entry(x).or_default().remove(&me);
             }
         }
@@ -7575,6 +7565,7 @@ async fn main() {
         uri_to_fi: DashMap::new(),
         fi_to_version: DashMap::new(),
 
+        imported_modules: DashMap::new(),
         importers: DashMap::new(),
         imports: DashMap::new(),
 
