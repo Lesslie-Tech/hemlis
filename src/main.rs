@@ -6935,6 +6935,8 @@ impl Backend {
                 }
                 assert!(us.insert(k, v).is_none());
             }
+            // A name nothing refers to any more would otherwise stay as an empty entry forever.
+            us.retain(|_, v| !v.is_empty());
         }
 
         {
@@ -6972,11 +6974,7 @@ impl Backend {
                 .insert(fi, new.clone())
                 .unwrap_or_default();
             for (name, pos, sort) in old.difference(&new) {
-                if let Some(mut e) = self.references.get_mut(&name.1)
-                    && let Some(e) = e.get_mut(name)
-                {
-                    e.remove(&(*pos, *sort));
-                }
+                self.remove_reference(name, &(*pos, *sort));
             }
 
             for (name, pos, sort) in new.difference(&old) {
@@ -7041,6 +7039,18 @@ impl Backend {
             }
         }
         Some((exports_changed, n.me))
+    }
+
+    /// Forget one reference to `name`, dropping the entry once nothing refers to it.
+    fn remove_reference(&self, name: &Name, at: &(ast::Span, nr::Sort)) {
+        if let Some(mut e) = self.references.get_mut(&name.1)
+            && let Some(set) = e.get_mut(name)
+        {
+            set.remove(at);
+            if set.is_empty() {
+                e.remove(name);
+            }
+        }
     }
 
     #[instrument(skip(self))]
@@ -7342,11 +7352,7 @@ impl Backend {
         }
         if let Some((_, old)) = self.previouse_global_usages.remove(&fi) {
             for (name, pos, sort) in old.iter() {
-                if let Some(mut e) = self.references.get_mut(&name.1)
-                    && let Some(e) = e.get_mut(name)
-                {
-                    e.remove(&(*pos, *sort));
-                }
+                self.remove_reference(name, &(*pos, *sort));
             }
         }
 
