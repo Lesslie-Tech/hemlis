@@ -8,6 +8,9 @@
 //! their targets. Unlike `no-unused-exports`, a definition kept alive only by dead code is dead.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
+
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use super::unused_exports::{reportable_kind, Context};
 use super::{Edit, Finding};
@@ -17,23 +20,58 @@ use crate::{ast, nr};
 pub const UNREACHABLE: &str = "no-unreachable-definitions";
 pub const UNUSED_MODULES: &str = "no-unused-modules";
 
+/// Multiplicative hasher (as in rustc's FxHash): far cheaper than SipHash for the small keys here,
+/// and nothing in this analysis needs DoS resistance.
+#[derive(Default)]
+pub struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FxHasher>>;
+type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
+
 pub struct Liveness {
-    pub live: BTreeSet<nr::Name>,
+    pub live: HashSet<nr::Name>,
 }
 
 struct Index {
     /// Top-level definition spans, sorted by start.
     spans: Vec<(ast::Pos, ast::Pos, nr::Name)>,
+    /// `max_hi[i]` is the greatest end among `spans[..=i]`; non-decreasing, so it can be searched.
+    max_hi: Vec<ast::Pos>,
     /// The export list's extent, whose references are not uses.
     header: Option<(ast::Pos, ast::Pos)>,
 }
 
 impl Index {
+    /// The first span, in sorted order, that contains `lo..hi`.
     fn enclosing(&self, lo: ast::Pos, hi: ast::Pos) -> Option<nr::Name> {
-        self.spans
-            .iter()
-            .find(|(slo, shi, _)| *slo <= lo && hi <= *shi)
-            .map(|(_, _, name)| *name)
+        // Only spans starting at or before `lo` can contain it, and of those the first one
+        // ending at or after `hi` is the first whose running maximum end reaches `hi`.
+        let starting_before = self.spans.partition_point(|(slo, _, _)| *slo <= lo);
+        let first = self.max_hi.partition_point(|max| *max < hi);
+        (first < starting_before).then(|| self.spans[first].2)
     }
 }
 
@@ -59,31 +97,49 @@ pub fn compute(project: &ProjectData, ctx: &Context) -> Liveness {
             (ast::Span::Known(_, lo, _), ast::Span::Known(_, _, hi)) => Some((lo, hi)),
             _ => None,
         });
-        index.insert(m.fi, Index { spans, header });
+        let mut max_hi = Vec::with_capacity(spans.len());
+        for (_, hi, _) in spans.iter() {
+            max_hi.push(max_hi.last().map_or(*hi, |prev: &ast::Pos| (*prev).max(*hi)));
+        }
+        index.insert(m.fi, Index { spans, max_hi, header });
     }
 
-    let mut edges: BTreeMap<nr::Name, Vec<nr::Name>> = BTreeMap::new();
-    let mut roots: BTreeSet<nr::Name> = BTreeSet::new();
-    for names in project.usages.values() {
-        for (name, uses) in names.iter() {
-            for (span, sort) in uses.iter() {
-                if *sort != nr::Sort::Ref {
-                    continue;
-                }
-                let Some(idx) = span.fi().and_then(|fi| index.get(&fi)) else { continue };
-                let (lo, hi) = (span.lo(), span.hi());
-                if idx.header.is_some_and(|(hlo, hhi)| hlo <= lo && hi <= hhi) {
-                    continue;
-                }
-                match idx.enclosing(lo, hi) {
-                    Some(definition) => edges.entry(definition).or_default().push(*name),
-                    None => {
-                        roots.insert(*name);
+    let all_usages: Vec<(&nr::Name, &BTreeSet<(ast::Span, nr::Sort)>)> =
+        project.usages.values().flatten().collect();
+    let (mut edges, mut roots) = all_usages
+        .par_iter()
+        .fold(
+            || (HashMap::<nr::Name, Vec<nr::Name>>::default(), HashSet::<nr::Name>::default()),
+            |(mut edges, mut roots), (name, uses)| {
+                for (span, sort) in uses.iter() {
+                    if *sort != nr::Sort::Ref {
+                        continue;
+                    }
+                    let Some(idx) = span.fi().and_then(|fi| index.get(&fi)) else { continue };
+                    let (lo, hi) = (span.lo(), span.hi());
+                    if idx.header.is_some_and(|(hlo, hhi)| hlo <= lo && hi <= hhi) {
+                        continue;
+                    }
+                    match idx.enclosing(lo, hi) {
+                        Some(definition) => edges.entry(definition).or_default().push(**name),
+                        None => {
+                            roots.insert(**name);
+                        }
                     }
                 }
-            }
-        }
-    }
+                (edges, roots)
+            },
+        )
+        .reduce(
+            || (HashMap::default(), HashSet::default()),
+            |(mut edges, mut roots), (more_edges, more_roots)| {
+                for (definition, mut targets) in more_edges {
+                    edges.entry(definition).or_default().append(&mut targets);
+                }
+                roots.extend(more_roots);
+                (edges, roots)
+            },
+        );
     for targets in edges.values_mut() {
         let via_alias: Vec<nr::Name> = targets
             .iter()

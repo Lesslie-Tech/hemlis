@@ -20,7 +20,7 @@ use crate::{ast, nr};
 
 pub const NAME: &str = "no-unused-exports";
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Options {
     /// Exports ending in one of these are entry points, e.g. `_Elixir`.

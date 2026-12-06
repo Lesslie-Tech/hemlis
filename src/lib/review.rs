@@ -523,6 +523,10 @@ fn analyse(opts: &ReviewOptions, s: &Setup, baseline: &suppress::Baseline, warn:
     }
 
     let mut findings = module_findings(&project);
+    // The reachability rules share the exports rule's roots unless they were configured apart, in
+    // which case loading them again would scan the same files for the same answer.
+    let shared_ctx = s.want_exports && s.want_reach && s.reach_opts == s.export_opts;
+    let mut loaded: Option<unused_exports::Context> = None;
     if s.want_exports {
         let ctx = unused_exports::Context::load(&s.export_opts, &s.cfg_dir, s.edges_path(opts, &s.export_opts).as_deref());
         if warn {
@@ -531,14 +535,21 @@ fn analyse(opts: &ReviewOptions, s: &Setup, baseline: &suppress::Baseline, warn:
             }
         }
         findings.extend(unused_exports::check(&project, &ctx));
+        loaded = Some(ctx);
     }
     if s.want_reach {
-        let ctx = unused_exports::Context::load(&s.reach_opts, &s.cfg_dir, s.edges_path(opts, &s.reach_opts).as_deref());
-        if warn && !s.want_exports {
-            for warning in ctx.warnings.iter() {
-                eprintln!("WARN: {}", warning);
+        let ctx = match loaded.take().filter(|_| shared_ctx) {
+            Some(ctx) => ctx,
+            None => {
+                let ctx = unused_exports::Context::load(&s.reach_opts, &s.cfg_dir, s.edges_path(opts, &s.reach_opts).as_deref());
+                if warn && !s.want_exports {
+                    for warning in ctx.warnings.iter() {
+                        eprintln!("WARN: {}", warning);
+                    }
+                }
+                ctx
             }
-        }
+        };
         let liveness = reachability::compute(&project, &ctx);
         if s.selected(opts, reachability::UNREACHABLE) {
             findings.extend(reachability::check_unreachable(&project, &ctx, &liveness));
