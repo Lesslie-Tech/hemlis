@@ -59,6 +59,15 @@ fn encoding_is_utf16() -> bool {
     }
 }
 
+/// A file id no other file has had. They were random, from a generator seeded with the clock's
+/// nanoseconds per thread: threads that started in the same tick drew the same ids, and two files
+/// sharing one lost their URI, source and everything else keyed by it, so some start-ups answered
+/// references with whole files missing.
+fn new_fi() -> ast::Fi {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    ast::Fi(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Store the column table for `fi`. Call whenever a file's source is stored.
 fn record_line_index(fi: ast::Fi, src: &str) {
     LINE_INDEX.insert(fi, source::LineIndex::new(src));
@@ -489,13 +498,21 @@ fn try_find_comments_before(source: &str, line: usize) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        StyleMode, format_hover_snippet, log_enabled, rewrite_hover_tag_brackets,
+        StyleMode, format_hover_snippet, log_enabled, new_fi, rewrite_hover_tag_brackets,
         strip_hover_comment_prefix,
     };
     use indoc::indoc;
     use std::str::FromStr;
     use tower_lsp_server::ls_types::{CodeActionOrCommand, Hover, HoverContents, TextEdit, Uri};
     use tracing::Level;
+
+    #[test]
+    fn file_ids_are_unique_across_threads() {
+        use rayon::prelude::*;
+        let ids: Vec<_> = (0..100_000).into_par_iter().map(|_| new_fi()).collect();
+        let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+    }
 
     #[test]
     fn log_keeps_own_and_framework_events_up_to_the_ceiling() {
@@ -7208,7 +7225,7 @@ impl Backend {
         match self.uri_to_fi.try_entry(uri.clone()) {
             Some(dashmap::Entry::Occupied(v)) => Some(*v.get()),
             Some(dashmap::Entry::Vacant(v)) => {
-                let fi = ast::Fi(sungod::Ra::ggen::<usize>());
+                let fi = new_fi();
                 v.insert(fi);
                 Some(fi)
             }
