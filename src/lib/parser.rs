@@ -919,215 +919,100 @@ fn expr_fop(t: &ExprOp) -> Prec {
     }
 }
 
-/// Well-known PureScript operator fixities.
-/// Unknown operators default to R(1) to preserve current behaviour.
-pub(crate) fn op_fixity(ud: Ud) -> Prec {
-    use Prec::*;
+/// Well-known PureScript operator fixities. Unknown operators default to R(1) to preserve
+/// current behaviour.
+const OP_FIXITIES: &[(&str, Prec)] = &[
     // Precedence 0
-    if ud == Ud::new("$") {
-        return R(1);
-    }
-    if ud == Ud::new("#>") {
-        return R(1);
-    }
+    ("$", Prec::R(1)),
+    ("#>", Prec::R(1)),
     // Precedence 1
-    if ud == Ud::new("#") {
-        return L(2);
-    }
-    if ud == Ud::new(">>=") {
-        return L(2);
-    }
-    if ud == Ud::new("=<<") {
-        return R(2);
-    }
-    if ud == Ud::new(">=>") {
-        return R(2);
-    }
-    if ud == Ud::new("<#>") {
-        return L(2);
-    }
+    ("#", Prec::L(2)),
+    (">>=", Prec::L(2)),
+    ("=<<", Prec::R(2)),
+    (">=>", Prec::R(2)),
+    ("<#>", Prec::L(2)),
     // Precedence 2
-    if ud == Ud::new("||") {
-        return R(3);
-    }
-    if ud == Ud::new(":||") {
-        return R(3);
-    }
+    ("||", Prec::R(3)),
+    (":||", Prec::R(3)),
     // Precedence 3
-    if ud == Ud::new("&&") {
-        return R(4);
-    }
-    if ud == Ud::new("<|>") {
-        return L(4);
-    }
-    if ud == Ud::new("<?>") {
-        return L(4);
-    }
-    if ud == Ud::new("<??>") {
-        return L(4);
-    }
-    if ud == Ud::new(":&&") {
-        return R(4);
-    }
+    ("&&", Prec::R(4)),
+    ("<|>", Prec::L(4)),
+    ("<?>", Prec::L(4)),
+    ("<??>", Prec::L(4)),
+    (":&&", Prec::R(4)),
     // Precedence 4
-    if ud == Ud::new("==") {
-        return N(5);
-    }
-    if ud == Ud::new("/=") {
-        return N(5);
-    }
-    if ud == Ud::new("<") {
-        return L(5);
-    }
-    if ud == Ud::new(">") {
-        return L(5);
-    }
-    if ud == Ud::new("<=") {
-        return L(5);
-    }
-    if ud == Ud::new(">=") {
-        return L(5);
-    }
-    if ud == Ud::new("<$>") {
-        return L(5);
-    }
-    if ud == Ud::new("<*>") {
-        return L(5);
-    }
-    if ud == Ud::new("<*") {
-        return L(5);
-    }
-    if ud == Ud::new("*>") {
-        return L(5);
-    }
-    if ud == Ud::new("<@>") {
-        return L(5);
-    }
-    if ud == Ud::new("<$") {
-        return L(5);
-    }
-    if ud == Ud::new("$>") {
-        return L(5);
-    }
-    if ud == Ud::new(">?") {
-        return L(5);
-    }
-    if ud == Ud::new(">=?") {
-        return L(5);
-    }
-    if ud == Ud::new("<?") {
-        return L(5);
-    }
-    if ud == Ud::new("<=?") {
-        return L(5);
-    }
-    if ud == Ud::new("<*?") {
-        return L(5);
-    }
-    if ud == Ud::new("<||>") {
-        return L(5);
-    }
-    if ud == Ud::new("<&&>") {
-        return L(5);
-    }
-    if ud == Ud::new(":<") {
-        return L(5);
-    }
-    if ud == Ud::new(":<=") {
-        return L(5);
-    }
-    if ud == Ud::new(":>") {
-        return L(5);
-    }
-    if ud == Ud::new(":>=") {
-        return L(5);
-    }
-    if ud == Ud::new(":=") {
-        return L(5);
-    }
-    if ud == Ud::new(":/=") {
-        return L(5);
-    }
-    if ud == Ud::new("¤") {
-        return R(5);
-    }
+    ("==", Prec::N(5)),
+    ("/=", Prec::N(5)),
+    ("<", Prec::L(5)),
+    (">", Prec::L(5)),
+    ("<=", Prec::L(5)),
+    (">=", Prec::L(5)),
+    ("<$>", Prec::L(5)),
+    ("<*>", Prec::L(5)),
+    ("<*", Prec::L(5)),
+    ("*>", Prec::L(5)),
+    ("<@>", Prec::L(5)),
+    ("<$", Prec::L(5)),
+    ("$>", Prec::L(5)),
+    (">?", Prec::L(5)),
+    (">=?", Prec::L(5)),
+    ("<?", Prec::L(5)),
+    ("<=?", Prec::L(5)),
+    ("<*?", Prec::L(5)),
+    ("<||>", Prec::L(5)),
+    ("<&&>", Prec::L(5)),
+    (":<", Prec::L(5)),
+    (":<=", Prec::L(5)),
+    (":>", Prec::L(5)),
+    (":>=", Prec::L(5)),
+    (":=", Prec::L(5)),
+    (":/=", Prec::L(5)),
+    ("¤", Prec::R(5)),
     // Precedence 5
-    if ud == Ud::new("<>") {
-        return R(6);
-    }
-    if ud == Ud::new("++") {
-        return R(6);
-    }
-    if ud == Ud::new(":|") {
-        return R(6);
-    }
-    if ud == Ud::new(":*") {
-        return L(6);
-    }
-    if ud == Ud::new(":<>") {
-        return R(6);
-    }
+    ("<>", Prec::R(6)),
+    ("++", Prec::R(6)),
+    (":|", Prec::R(6)),
+    (":*", Prec::L(6)),
+    (":<>", Prec::R(6)),
     // Precedence 6
-    if ud == Ud::new("+") {
-        return L(7);
-    }
-    if ud == Ud::new("-") {
-        return L(7);
-    }
-    if ud == Ud::new(":") {
-        return R(7);
-    }
-    if ud == Ud::new(":+") {
-        return L(7);
-    }
-    if ud == Ud::new(":-") {
-        return L(7);
-    }
+    ("+", Prec::L(7)),
+    ("-", Prec::L(7)),
+    (":", Prec::R(7)),
+    (":+", Prec::L(7)),
+    (":-", Prec::L(7)),
     // A conflicting declaration also exists elsewhere (`infixl 9`, for an
     // indexing operator) - only one fixity can be picked for a bare symbol,
     // and this is the one in use.
-    if ud == Ud::new("!") {
-        return R(7);
-    }
+    ("!", Prec::R(7)),
     // Precedence 7
-    if ud == Ud::new("*") {
-        return L(8);
-    }
-    if ud == Ud::new("/") {
-        return L(8);
-    }
-    if ud == Ud::new("%") {
-        return L(8);
-    }
-    if ud == Ud::new("%%") {
-        return L(8);
-    }
-    if ud == Ud::new("//") {
-        return L(8);
-    }
+    ("*", Prec::L(8)),
+    ("/", Prec::L(8)),
+    ("%", Prec::L(8)),
+    ("%%", Prec::L(8)),
+    ("//", Prec::L(8)),
     // Precedence 8
-    if ud == Ud::new("!!") {
-        return L(9);
-    }
+    ("!!", Prec::L(9)),
     // Precedence 9
-    if ud == Ud::new("<<<") {
-        return R(10);
-    }
-    if ud == Ud::new(">>>") {
-        return R(10);
-    }
+    ("<<<", Prec::R(10)),
+    (">>>", Prec::R(10)),
     // Precedence 10
-    if ud == Ud::new(".&.") {
-        return L(11);
+    (".&.", Prec::L(11)),
+    (".|.", Prec::L(11)),
+    (".^.", Prec::L(11)),
+];
+
+/// `OP_FIXITIES` keyed by name hash, built once. `op_fixity` runs for every operator the parser
+/// and the style checks meet, so hashing the table's names on each call is far too costly.
+pub(crate) fn op_fixity(ud: Ud) -> Prec {
+    static TABLE: std::sync::LazyLock<Vec<(Ud, Prec)>> = std::sync::LazyLock::new(|| {
+        let mut t: Vec<_> = OP_FIXITIES.iter().map(|(op, prec)| (Ud::new(op), *prec)).collect();
+        t.sort_by_key(|(ud, _)| *ud);
+        t
+    });
+    match TABLE.binary_search_by_key(&ud, |(ud, _)| *ud) {
+        Ok(i) => TABLE[i].1,
+        Err(_) => Prec::R(1),
     }
-    if ud == Ud::new(".|.") {
-        return L(11);
-    }
-    if ud == Ud::new(".^.") {
-        return L(11);
-    }
-    // Unknown operator
-    R(1)
 }
 
 fn expr_mrg(op: ExprOp, lhs: Expr, rhs: Expr) -> Expr {
