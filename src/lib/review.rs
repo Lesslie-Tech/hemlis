@@ -633,6 +633,8 @@ pub fn run_cli(opts: ReviewOptions, files: Vec<String>) -> i32 {
         };
         let failed = pass.read_errors;
         if !opts.fix {
+            // About to report and exit: freeing the project's millions of map nodes only delays it.
+            std::mem::forget(project);
             break (pass, failed);
         }
         let mut by_file: BTreeMap<&str, Vec<&Edit>> = BTreeMap::new();

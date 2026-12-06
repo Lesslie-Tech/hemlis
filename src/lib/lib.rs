@@ -393,6 +393,8 @@ pub fn list_warnings(files: Vec<String>) {
         );
     }
 
+    // About to exit: freeing the project's millions of map nodes only delays that.
+    std::mem::forget(project);
     if !warnings.is_empty() {
         std::process::exit(1);
     }
