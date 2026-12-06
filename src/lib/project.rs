@@ -75,6 +75,7 @@ enum ParseOutcome {
 }
 
 /// What a module's name resolution produced, apart from its exports.
+#[derive(Default)]
 struct Resolved {
     errors: Vec<nr::NRerrors>,
     imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Vec<nr::Export>>>,
@@ -101,6 +102,8 @@ struct Sched<'a> {
     /// Modules that import this name, and for each module the imports not yet published.
     dependents: HashMap<ast::Ud, Vec<usize>>,
     waiting: Vec<AtomicUsize>,
+    /// Keep everything a module produced, or only its errors.
+    keep_all: bool,
 }
 
 impl<'a> Sched<'a> {
@@ -108,20 +111,25 @@ impl<'a> Sched<'a> {
         let m = &self.modules[i];
         let mut n = nr::N::new(m.me, self.exports);
         nr::resolve_names(&mut n, self.prim, &m.module);
-        // The rest of `N` (scopes, import tables) is dropped here, on the worker.
-        let result = (
-            n.exports,
-            Resolved {
-                errors: n.errors,
-                imports: n.imports,
-                references: n.references,
-                global_usages: n.global_usages,
-                resolved: n.resolved,
-                defines: n.defines,
-                operator_aliases: n.operator_aliases,
-                class_members: n.class_members,
-            },
-        );
+        // Whatever is not kept (at least the scopes and import tables) is dropped here, on the
+        // worker, instead of one module at a time on the thread that merges.
+        let result = if self.keep_all {
+            (
+                n.exports,
+                Resolved {
+                    errors: n.errors,
+                    imports: n.imports,
+                    references: n.references,
+                    global_usages: n.global_usages,
+                    resolved: n.resolved,
+                    defines: n.defines,
+                    operator_aliases: n.operator_aliases,
+                    class_members: n.class_members,
+                },
+            )
+        } else {
+            (n.exports, Resolved { errors: n.errors, ..Default::default() })
+        };
         *self.results[i].lock().unwrap() = Some(result);
         if self.left[&m.me].fetch_sub(1, Ordering::AcqRel) != 1 {
             return;
@@ -144,6 +152,17 @@ impl<'a> Sched<'a> {
 /// merged afterwards in dependency-wave order (command-line order within a wave), so the folded
 /// maps are identical to resolving wave by wave.
 pub fn resolve_project(files: &[String]) -> ProjectData {
+    resolve(files, true)
+}
+
+/// Like `resolve_project`, but keeps only what the warnings need: `modules`, `names`, `errors`,
+/// `deadlocked` and `read_errors`. The per-module maps (`imports`, `usages`, `resolved`,
+/// `defines`, ...) hold an empty entry per module, which makes this noticeably cheaper.
+pub fn resolve_project_errors_only(files: &[String]) -> ProjectData {
+    resolve(files, false)
+}
+
+fn resolve(files: &[String], keep_all: bool) -> ProjectData {
     let (exports, prim, names) = build_builtins();
 
     let outcomes: Vec<ParseOutcome> = files
@@ -216,6 +235,7 @@ pub fn resolve_project(files: &[String]) -> ProjectData {
         by_me,
         dependents,
         waiting,
+        keep_all,
     };
     let sched_ref = &sched;
     rayon::scope(|s| {

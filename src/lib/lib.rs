@@ -342,7 +342,7 @@ fn style_warning_message(action: &style::StyleAction) -> Option<&str> {
 pub fn list_warnings(files: Vec<String>) {
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
-    let project = project::resolve_project(&files);
+    let project = project::resolve_project_errors_only(&files);
     for (path, e) in project.read_errors.iter() {
         eprintln!("ERR: could not read '{}': {:?}", path, e);
     }
