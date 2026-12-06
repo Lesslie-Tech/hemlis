@@ -7178,6 +7178,7 @@ impl Backend {
     #[instrument(skip(self, source))]
     fn parse(&self, fi: ast::Fi, source: &'_ str) -> (Option<ast::Module>, ast::Fi) {
         let (l, _comments) = lexer::lex(source, fi);
+        // Interning waits on `names`, so callers must not hold a guard on it (none do today).
         let mut p = parser::P::new(&l, &self.names);
         let m = parser::module(&mut p);
         self.syntax_errors.insert(

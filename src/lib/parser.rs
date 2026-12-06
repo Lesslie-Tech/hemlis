@@ -1939,24 +1939,24 @@ impl<'s> P<'s> {
         }
     }
 
+    /// Records `s` in `names` and returns its `Ud`. A name that is not recorded prints as `?` and
+    /// stops matching anything compared by its text, so this waits for a busy shard instead of
+    /// giving up. That means no guard on `names` may be held while parsing, or it would deadlock.
     fn intern(&self, s: &'_ str) -> Ud {
         let ud = Ud::new(s);
-        // `try_entry` never blocks, so interning cannot deadlock when the caller already holds a
-        // guard on this shard (the LSP relies on that). It also fails under plain contention
-        // between parser threads, which would silently drop the name, so retry a bounded number
-        // of times before giving up.
-        for _ in 0..1000 {
-            match self.names.try_entry(ud) {
-                Some(dashmap::Entry::Vacant(e)) => {
-                    e.insert(s.into());
-                    return ud;
-                }
-                Some(dashmap::Entry::Occupied(e)) => {
-                    // A collision would silently merge two names; make it loud instead.
-                    assert_eq!(e.get(), s, "Ud hash collision between {:?} and {:?}", e.get(), s);
-                    return ud;
-                }
-                None => std::thread::yield_now(),
+        // Most names are already there, which a shared read finds without taking the shard
+        // exclusively.
+        if let Some(e) = self.names.get(&ud) {
+            assert_eq!(e.value(), s, "Ud hash collision between {:?} and {:?}", e.value(), s);
+            return ud;
+        }
+        match self.names.entry(ud) {
+            dashmap::Entry::Vacant(e) => {
+                e.insert(s.into());
+            }
+            dashmap::Entry::Occupied(e) => {
+                // A collision would silently merge two names; make it loud instead.
+                assert_eq!(e.get(), s, "Ud hash collision between {:?} and {:?}", e.get(), s);
             }
         }
         ud
@@ -2696,5 +2696,29 @@ f :: forall n. Compare n (-1) GT => P n
             panic!("expected a single value declaration");
         };
         assert_eq!(nesting_depth(e), depth);
+    }
+
+    // A name that cannot be interned prints as `?` later, so waiting for a busy shard must never
+    // end in the name being dropped.
+    #[test]
+    fn interning_waits_for_a_busy_shard_instead_of_dropping_the_name() {
+        use super::*;
+        use crate::lexer;
+
+        let names: dashmap::DashMap<Ud, String> = dashmap::DashMap::new();
+        let foo = Ud::new("foo");
+        std::thread::scope(|s| {
+            // Holds foo's shard exclusively, far longer than a bounded retry would wait.
+            let shard = names.entry(foo);
+            let parsing = s.spawn(|| {
+                let (l, _comments) = lexer::lex("module A where\n\nfoo = 1\n", Fi(0));
+                let mut p = P::new(&l, &names);
+                module(&mut p).expect("module should parse");
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(shard);
+            parsing.join().unwrap();
+        });
+        assert_eq!(names.get(&foo).map(|n| n.value().clone()), Some("foo".to_string()));
     }
 }
