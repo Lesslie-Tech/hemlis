@@ -124,6 +124,11 @@ impl Span {
         widen(self.hi)
     }
 
+    /// The start as stored, for keys that want the compact form too.
+    pub fn lo_compact(&self) -> (u32, u32) {
+        self.lo
+    }
+
     pub fn and_one_more_char(self) -> Self {
         match self.parts() {
             Some((fi, lo, hi)) => Span::known(fi, lo, (hi.0, hi.1 + 1)),

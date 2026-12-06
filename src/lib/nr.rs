@@ -7,8 +7,39 @@ use tracing::instrument;
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize,
 )]
 pub enum Visibility {
-    Private(Pos),
+    // Compact because every `Name` carries one; this is a start position, `Span::lo_compact`.
+    Private((u32, u32)),
     Public,
+}
+
+/// The names a module resolved, by source range, for finding the one at a position. Kept as a
+/// sorted `Vec` with compact positions because it holds an entry per identifier in the file.
+#[derive(Debug, Default)]
+pub struct ResolvedNames(Vec<((u32, u32), (u32, u32), Name)>);
+
+impl From<BTreeMap<(Pos, Pos), Name>> for ResolvedNames {
+    fn from(m: BTreeMap<(Pos, Pos), Name>) -> Self {
+        let narrow = |(l, c): Pos| (l as u32, c as u32);
+        ResolvedNames(
+            m.into_iter()
+                .map(|((lo, hi), n)| (narrow(lo), narrow(hi), n))
+                .collect(),
+        )
+    }
+}
+
+impl ResolvedNames {
+    /// The last entry that starts before `pos`, if its range covers `pos`.
+    pub fn at(&self, pos: Pos) -> Option<((Pos, Pos), Name)> {
+        let p = (pos.0 as u32, pos.1 as u32);
+        let i = self.0.partition_point(|(lo, hi, _)| (*lo, *hi) < (p, p));
+        let (lo, hi, name) = self.0.get(i.checked_sub(1)?)?;
+        if !(*lo <= p && p <= *hi) {
+            return None;
+        }
+        let widen = |(l, c): (u32, u32)| (l as usize, c as usize);
+        Some(((widen(*lo), widen(*hi)), *name))
+    }
 }
 
 #[derive(
@@ -520,7 +551,7 @@ impl<'s> N<'s> {
 
     #[instrument(skip(self))]
     fn def_local(&mut self, scope: Scope, u: ast::Ud, word: ast::Span, entire: ast::Span) {
-        let name = Name(scope, self.me, u, Visibility::Private(entire.lo()));
+        let name = Name(scope, self.me, u, Visibility::Private(entire.lo_compact()));
         self.locals.push(name);
 
         self.def(word, entire, name, false)

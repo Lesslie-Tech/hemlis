@@ -10,7 +10,7 @@ use std::sync::RwLock;
 use std::thread::sleep;
 use std::time::Duration;
 
-use ast::{Ast, Pos};
+use ast::Ast;
 use dashmap::DashMap;
 use futures::future::join_all;
 use hemlis_lib::*;
@@ -113,7 +113,7 @@ struct Backend {
 
     exports: DashMap<ast::Ud, Vec<Export>>,
     modules: DashMap<ast::Ud, ast::Module>,
-    resolved: DashMap<ast::Ud, BTreeMap<(Pos, Pos), Name>>,
+    resolved: DashMap<ast::Ud, nr::ResolvedNames>,
     defines: DashMap<Name, nr::DefineSpans>,
     // TODO: Fields are technically not memory managed here - they are just always appended. This
     // should probably be fixed - but ATM computers are fast LOL.
@@ -188,12 +188,8 @@ impl Backend {
         let (line, col) = self.to_byte_pos(fi, pos);
         let pos = (line, col + 1);
         let lut = self.resolved.try_get(&m).try_unwrap()?;
-        let cur = lut.lower_bound(Bound::Included(&(pos, pos)));
-        let ((lo, hi), name) = cur.peek_prev()?;
-        if !(*lo <= pos && pos <= *hi) {
-            return None;
-        }
-        Some(*name)
+        let (_, name) = lut.at(pos)?;
+        Some(name)
     }
 
     fn resolve_name_and_range(&self, uri: &Uri, pos: Position) -> Option<(Name, Range)> {
@@ -202,12 +198,8 @@ impl Backend {
         let (line, col) = self.to_byte_pos(fi, pos);
         let pos = (line, col + 1);
         let lut = self.resolved.try_get(&m).try_unwrap()?;
-        let cur = lut.lower_bound(Bound::Included(&(pos, pos)));
-        let ((lo, hi), name) = cur.peek_prev()?;
-        if !(*lo <= pos && pos <= *hi) {
-            return None;
-        }
-        Some((*name, range(Some(fi), *lo, *hi)))
+        let ((lo, hi), name) = lut.at(pos)?;
+        Some((name, range(Some(fi), lo, hi)))
     }
 
     fn got_refresh(&self, fi: ast::Fi, version: Option<i32>) -> bool {
@@ -6921,7 +6913,7 @@ impl Backend {
                 .collect::<Vec<_>>(),
         );
 
-        self.resolved.insert(me, resolved);
+        self.resolved.insert(me, resolved.into());
 
         {
             let mut us = self.references.entry(me).or_default();
