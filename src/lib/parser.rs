@@ -1,6 +1,5 @@
 #![allow(clippy::needless_lifetimes)]
 
-use dashmap::DashMap;
 
 use crate::ast::*;
 use crate::lexer::Token as T;
@@ -1921,13 +1920,13 @@ pub struct P<'s> {
     pub errors: Vec<Serror<'s>>,
     pub panic: bool,
     pub steps: std::cell::RefCell<usize>,
-    pub names: &'s DashMap<Ud, String>,
+    pub names: &'s crate::hash::Names,
 }
 
 impl<'s> P<'s> {
     pub fn new(
         tokens: &'s Vec<(Result<Token<'s>, ()>, Span)>,
-        names: &'s DashMap<Ud, String>,
+        names: &'s crate::hash::Names,
     ) -> Self {
         Self {
             i: 0,
@@ -2118,7 +2117,7 @@ mod tests {
                 use std::io::BufWriter;
 
                 let (l, _comments) = lexer::lex(&src, Fi(0));
-                let d = dashmap::DashMap::new();
+                let d = crate::hash::Names::default();
                 let mut p = P::new(&l, &d);
 
                 let mut buf = BufWriter::new(Vec::new());
@@ -2669,7 +2668,7 @@ f :: forall n. Compare n (-1) GT => P n
         let src = format!("module A where\n\nx = {}\n", inner);
 
         let (l, _comments) = lexer::lex(&src, Fi(0));
-        let d = dashmap::DashMap::new();
+        let d = crate::hash::Names::default();
         let mut p = P::new(&l, &d);
         let m = module(&mut p).expect("module should parse");
         assert!(p.errors.is_empty(), "parse errors: {:?}", p.errors);
@@ -2705,7 +2704,7 @@ f :: forall n. Compare n (-1) GT => P n
         use super::*;
         use crate::lexer;
 
-        let names: dashmap::DashMap<Ud, String> = dashmap::DashMap::new();
+        let names = crate::hash::Names::default();
         let foo = Ud::new("foo");
         std::thread::scope(|s| {
             // Holds foo's shard exclusively, far longer than a bounded retry would wait.

@@ -90,7 +90,7 @@ struct Backend {
 
     locked: RwLock<()>,
     has_started: RwLock<bool>,
-    names: DashMap<ast::Ud, String>,
+    names: hemlis_lib::hash::Names,
 
     fi_to_uri: DashMap<ast::Fi, Uri>,
     fi_to_ud: DashMap<ast::Fi, ast::Ud>,
@@ -6376,7 +6376,7 @@ fn nrerror_turn_into_fixables(error: &NRerrors) -> Vec<(ast::Span, Fixable)> {
     }
 }
 
-fn format_name(ns: Option<ast::Ud>, n: ast::Ud, names: &DashMap<ast::Ud, String>) -> String {
+fn format_name(ns: Option<ast::Ud>, n: ast::Ud, names: &hemlis_lib::hash::Names) -> String {
     match (
         names
             .try_get(&ns.unwrap_or(ast::Ud(0, '_')))
@@ -6395,7 +6395,7 @@ fn as_import(
     scope: nr::Scope,
     is_constructor: bool,
     name: ast::Ud,
-    names: &DashMap<ast::Ud, String>,
+    names: &hemlis_lib::hash::Names,
 ) -> String {
     assert!(!is_constructor || scope == nr::Scope::Type);
     let name = if let Some(name) = names.try_get(&name).try_unwrap() {
@@ -6423,7 +6423,7 @@ fn as_import(
 
 pub fn nrerror_turn_into_diagnostic(
     error: NRerrors,
-    names: &DashMap<ast::Ud, String>,
+    names: &hemlis_lib::hash::Names,
 ) -> tower_lsp_server::ls_types::Diagnostic {
     match error {
         NRerrors::Unknown(scope, ns, n, s) => create_error(

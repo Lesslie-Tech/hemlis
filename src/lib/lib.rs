@@ -8,6 +8,7 @@ use std::{
 use dashmap::DashMap;
 
 pub mod ast;
+pub mod hash;
 pub mod lexer;
 pub mod nr;
 pub mod parser;
@@ -27,11 +28,11 @@ pub fn version() -> String {
 pub fn build_builtins() -> (
     DashMap<ast::Ud, Vec<nr::Export>>,
     ast::Ud,
-    DashMap<ast::Ud, String>,
+    hash::Names,
 ) {
     use nr::Scope;
     use nr::Scope::*;
-    let names = DashMap::new();
+    let names = hash::Names::default();
 
     let prim = ast::Ud::new("Prim");
 
@@ -426,7 +427,7 @@ fn check_one_file(i: usize, arg: &str) -> CheckOutcome {
     };
 
     let (l, comments) = lexer::lex(&src, ast::Fi(i));
-    let n = DashMap::new();
+    let n = hash::Names::default();
     let mut p = parser::P::new(&l, &n);
     let out = parser::module(&mut p);
     if p.i < p.tokens.len() {
@@ -520,7 +521,7 @@ fn process_one_file(flags: &BTreeSet<Flag>, i: usize, arg: &str) -> FileResult {
     };
 
     let (l, comments) = lexer::lex(&src, ast::Fi(i));
-    let n = DashMap::new();
+    let n = hash::Names::default();
     let mut p = parser::P::new(&l, &n);
 
     let out = parser::module(&mut p);

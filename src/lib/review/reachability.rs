@@ -8,48 +8,20 @@
 //! their targets. Unlike `no-unused-exports`, a definition kept alive only by dead code is dead.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::hash::{BuildHasherDefault, Hasher};
 
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use super::unused_exports::{reportable_kind, Context};
 use super::{Edit, Finding};
 use crate::project::ProjectData;
+use crate::hash::FxBuild;
 use crate::{ast, nr};
 
 pub const UNREACHABLE: &str = "no-unreachable-definitions";
 pub const UNUSED_MODULES: &str = "no-unused-modules";
 
-/// Multiplicative hasher (as in rustc's FxHash): far cheaper than SipHash for the small keys here,
-/// and nothing in this analysis needs DoS resistance.
-#[derive(Default)]
-pub struct FxHasher(u64);
-
-impl Hasher for FxHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.write_u64(*b as u64);
-        }
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(n as u64);
-    }
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-    fn write_u8(&mut self, n: u8) {
-        self.write_u64(n as u64);
-    }
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FxHasher>>;
-type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
+type HashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+type HashSet<K> = std::collections::HashSet<K, FxBuild>;
 
 pub struct Liveness {
     pub live: HashSet<nr::Name>,

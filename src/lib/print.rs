@@ -2927,12 +2927,11 @@ mod tests {
     use crate::ast::Fi;
     use crate::lexer;
     use crate::parser;
-    use dashmap::DashMap;
     use indoc::indoc;
 
     fn fmt(src: &str) -> String {
         let (toks, comments) = lexer::lex(src, Fi(0));
-        let names = DashMap::new();
+        let names = crate::hash::Names::default();
         let mut p = parser::P::new(&toks, &names);
         let m = parser::module(&mut p).expect("module should parse");
         assert!(p.errors.is_empty(), "parse errors: {:?}", p.errors);
@@ -3255,7 +3254,7 @@ mod tests {
         let out = fmt(src);
         assert_idempotent(&out);
         let (toks, comments) = lexer::lex(&out, Fi(0));
-        let names = DashMap::new();
+        let names = crate::hash::Names::default();
         let mut p = parser::P::new(&toks, &names);
         let m = parser::module(&mut p).expect("formatted output should still parse");
         assert!(p.errors.is_empty(), "parse errors: {:?}", p.errors);
@@ -5322,7 +5321,7 @@ mod tests {
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
             let (toks, comments) = lexer::lex(&src, Fi(0));
-            let names = DashMap::new();
+            let names = crate::hash::Names::default();
             let mut p = parser::P::new(&toks, &names);
             let Some(m) = parser::module(&mut p) else {
                 continue;
