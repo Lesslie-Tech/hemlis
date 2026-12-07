@@ -1,6 +1,5 @@
 #![allow(clippy::needless_lifetimes)]
 
-use dashmap::DashMap;
 
 use crate::ast::*;
 use crate::lexer::Token as T;
@@ -919,215 +918,100 @@ fn expr_fop(t: &ExprOp) -> Prec {
     }
 }
 
-/// Well-known PureScript operator fixities.
-/// Unknown operators default to R(1) to preserve current behaviour.
-pub(crate) fn op_fixity(ud: Ud) -> Prec {
-    use Prec::*;
+/// Well-known PureScript operator fixities. Unknown operators default to R(1) to preserve
+/// current behaviour.
+const OP_FIXITIES: &[(&str, Prec)] = &[
     // Precedence 0
-    if ud == Ud::new("$") {
-        return R(1);
-    }
-    if ud == Ud::new("#>") {
-        return R(1);
-    }
+    ("$", Prec::R(1)),
+    ("#>", Prec::R(1)),
     // Precedence 1
-    if ud == Ud::new("#") {
-        return L(2);
-    }
-    if ud == Ud::new(">>=") {
-        return L(2);
-    }
-    if ud == Ud::new("=<<") {
-        return R(2);
-    }
-    if ud == Ud::new(">=>") {
-        return R(2);
-    }
-    if ud == Ud::new("<#>") {
-        return L(2);
-    }
+    ("#", Prec::L(2)),
+    (">>=", Prec::L(2)),
+    ("=<<", Prec::R(2)),
+    (">=>", Prec::R(2)),
+    ("<#>", Prec::L(2)),
     // Precedence 2
-    if ud == Ud::new("||") {
-        return R(3);
-    }
-    if ud == Ud::new(":||") {
-        return R(3);
-    }
+    ("||", Prec::R(3)),
+    (":||", Prec::R(3)),
     // Precedence 3
-    if ud == Ud::new("&&") {
-        return R(4);
-    }
-    if ud == Ud::new("<|>") {
-        return L(4);
-    }
-    if ud == Ud::new("<?>") {
-        return L(4);
-    }
-    if ud == Ud::new("<??>") {
-        return L(4);
-    }
-    if ud == Ud::new(":&&") {
-        return R(4);
-    }
+    ("&&", Prec::R(4)),
+    ("<|>", Prec::L(4)),
+    ("<?>", Prec::L(4)),
+    ("<??>", Prec::L(4)),
+    (":&&", Prec::R(4)),
     // Precedence 4
-    if ud == Ud::new("==") {
-        return N(5);
-    }
-    if ud == Ud::new("/=") {
-        return N(5);
-    }
-    if ud == Ud::new("<") {
-        return L(5);
-    }
-    if ud == Ud::new(">") {
-        return L(5);
-    }
-    if ud == Ud::new("<=") {
-        return L(5);
-    }
-    if ud == Ud::new(">=") {
-        return L(5);
-    }
-    if ud == Ud::new("<$>") {
-        return L(5);
-    }
-    if ud == Ud::new("<*>") {
-        return L(5);
-    }
-    if ud == Ud::new("<*") {
-        return L(5);
-    }
-    if ud == Ud::new("*>") {
-        return L(5);
-    }
-    if ud == Ud::new("<@>") {
-        return L(5);
-    }
-    if ud == Ud::new("<$") {
-        return L(5);
-    }
-    if ud == Ud::new("$>") {
-        return L(5);
-    }
-    if ud == Ud::new(">?") {
-        return L(5);
-    }
-    if ud == Ud::new(">=?") {
-        return L(5);
-    }
-    if ud == Ud::new("<?") {
-        return L(5);
-    }
-    if ud == Ud::new("<=?") {
-        return L(5);
-    }
-    if ud == Ud::new("<*?") {
-        return L(5);
-    }
-    if ud == Ud::new("<||>") {
-        return L(5);
-    }
-    if ud == Ud::new("<&&>") {
-        return L(5);
-    }
-    if ud == Ud::new(":<") {
-        return L(5);
-    }
-    if ud == Ud::new(":<=") {
-        return L(5);
-    }
-    if ud == Ud::new(":>") {
-        return L(5);
-    }
-    if ud == Ud::new(":>=") {
-        return L(5);
-    }
-    if ud == Ud::new(":=") {
-        return L(5);
-    }
-    if ud == Ud::new(":/=") {
-        return L(5);
-    }
-    if ud == Ud::new("¤") {
-        return R(5);
-    }
+    ("==", Prec::N(5)),
+    ("/=", Prec::N(5)),
+    ("<", Prec::L(5)),
+    (">", Prec::L(5)),
+    ("<=", Prec::L(5)),
+    (">=", Prec::L(5)),
+    ("<$>", Prec::L(5)),
+    ("<*>", Prec::L(5)),
+    ("<*", Prec::L(5)),
+    ("*>", Prec::L(5)),
+    ("<@>", Prec::L(5)),
+    ("<$", Prec::L(5)),
+    ("$>", Prec::L(5)),
+    (">?", Prec::L(5)),
+    (">=?", Prec::L(5)),
+    ("<?", Prec::L(5)),
+    ("<=?", Prec::L(5)),
+    ("<*?", Prec::L(5)),
+    ("<||>", Prec::L(5)),
+    ("<&&>", Prec::L(5)),
+    (":<", Prec::L(5)),
+    (":<=", Prec::L(5)),
+    (":>", Prec::L(5)),
+    (":>=", Prec::L(5)),
+    (":=", Prec::L(5)),
+    (":/=", Prec::L(5)),
+    ("¤", Prec::R(5)),
     // Precedence 5
-    if ud == Ud::new("<>") {
-        return R(6);
-    }
-    if ud == Ud::new("++") {
-        return R(6);
-    }
-    if ud == Ud::new(":|") {
-        return R(6);
-    }
-    if ud == Ud::new(":*") {
-        return L(6);
-    }
-    if ud == Ud::new(":<>") {
-        return R(6);
-    }
+    ("<>", Prec::R(6)),
+    ("++", Prec::R(6)),
+    (":|", Prec::R(6)),
+    (":*", Prec::L(6)),
+    (":<>", Prec::R(6)),
     // Precedence 6
-    if ud == Ud::new("+") {
-        return L(7);
-    }
-    if ud == Ud::new("-") {
-        return L(7);
-    }
-    if ud == Ud::new(":") {
-        return R(7);
-    }
-    if ud == Ud::new(":+") {
-        return L(7);
-    }
-    if ud == Ud::new(":-") {
-        return L(7);
-    }
+    ("+", Prec::L(7)),
+    ("-", Prec::L(7)),
+    (":", Prec::R(7)),
+    (":+", Prec::L(7)),
+    (":-", Prec::L(7)),
     // A conflicting declaration also exists elsewhere (`infixl 9`, for an
     // indexing operator) - only one fixity can be picked for a bare symbol,
     // and this is the one in use.
-    if ud == Ud::new("!") {
-        return R(7);
-    }
+    ("!", Prec::R(7)),
     // Precedence 7
-    if ud == Ud::new("*") {
-        return L(8);
-    }
-    if ud == Ud::new("/") {
-        return L(8);
-    }
-    if ud == Ud::new("%") {
-        return L(8);
-    }
-    if ud == Ud::new("%%") {
-        return L(8);
-    }
-    if ud == Ud::new("//") {
-        return L(8);
-    }
+    ("*", Prec::L(8)),
+    ("/", Prec::L(8)),
+    ("%", Prec::L(8)),
+    ("%%", Prec::L(8)),
+    ("//", Prec::L(8)),
     // Precedence 8
-    if ud == Ud::new("!!") {
-        return L(9);
-    }
+    ("!!", Prec::L(9)),
     // Precedence 9
-    if ud == Ud::new("<<<") {
-        return R(10);
-    }
-    if ud == Ud::new(">>>") {
-        return R(10);
-    }
+    ("<<<", Prec::R(10)),
+    (">>>", Prec::R(10)),
     // Precedence 10
-    if ud == Ud::new(".&.") {
-        return L(11);
+    (".&.", Prec::L(11)),
+    (".|.", Prec::L(11)),
+    (".^.", Prec::L(11)),
+];
+
+/// `OP_FIXITIES` keyed by name hash, built once. `op_fixity` runs for every operator the parser
+/// and the style checks meet, so hashing the table's names on each call is far too costly.
+pub(crate) fn op_fixity(ud: Ud) -> Prec {
+    static TABLE: std::sync::LazyLock<Vec<(Ud, Prec)>> = std::sync::LazyLock::new(|| {
+        let mut t: Vec<_> = OP_FIXITIES.iter().map(|(op, prec)| (Ud::new(op), *prec)).collect();
+        t.sort_by_key(|(ud, _)| *ud);
+        t
+    });
+    match TABLE.binary_search_by_key(&ud, |(ud, _)| *ud) {
+        Ok(i) => TABLE[i].1,
+        Err(_) => Prec::R(1),
     }
-    if ud == Ud::new(".|.") {
-        return L(11);
-    }
-    if ud == Ud::new(".^.") {
-        return L(11);
-    }
-    // Unknown operator
-    R(1)
 }
 
 fn expr_mrg(op: ExprOp, lhs: Expr, rhs: Expr) -> Expr {
@@ -2036,13 +1920,13 @@ pub struct P<'s> {
     pub errors: Vec<Serror<'s>>,
     pub panic: bool,
     pub steps: std::cell::RefCell<usize>,
-    pub names: &'s DashMap<Ud, String>,
+    pub names: &'s crate::hash::Names,
 }
 
 impl<'s> P<'s> {
     pub fn new(
         tokens: &'s Vec<(Result<Token<'s>, ()>, Span)>,
-        names: &'s DashMap<Ud, String>,
+        names: &'s crate::hash::Names,
     ) -> Self {
         Self {
             i: 0,
@@ -2054,24 +1938,24 @@ impl<'s> P<'s> {
         }
     }
 
+    /// Records `s` in `names` and returns its `Ud`. A name that is not recorded prints as `?` and
+    /// stops matching anything compared by its text, so this waits for a busy shard instead of
+    /// giving up. That means no guard on `names` may be held while parsing, or it would deadlock.
     fn intern(&self, s: &'_ str) -> Ud {
         let ud = Ud::new(s);
-        // `try_entry` never blocks, so interning cannot deadlock when the caller already holds a
-        // guard on this shard (the LSP relies on that). It also fails under plain contention
-        // between parser threads, which would silently drop the name, so retry a bounded number
-        // of times before giving up.
-        for _ in 0..1000 {
-            match self.names.try_entry(ud) {
-                Some(dashmap::Entry::Vacant(e)) => {
-                    e.insert(s.into());
-                    return ud;
-                }
-                Some(dashmap::Entry::Occupied(e)) => {
-                    // A collision would silently merge two names; make it loud instead.
-                    assert_eq!(e.get(), s, "Ud hash collision between {:?} and {:?}", e.get(), s);
-                    return ud;
-                }
-                None => std::thread::yield_now(),
+        // Most names are already there, which a shared read finds without taking the shard
+        // exclusively.
+        if let Some(e) = self.names.get(&ud) {
+            assert_eq!(e.value(), s, "Ud hash collision between {:?} and {:?}", e.value(), s);
+            return ud;
+        }
+        match self.names.entry(ud) {
+            dashmap::Entry::Vacant(e) => {
+                e.insert(s.into());
+            }
+            dashmap::Entry::Occupied(e) => {
+                // A collision would silently merge two names; make it loud instead.
+                assert_eq!(e.get(), s, "Ud hash collision between {:?} and {:?}", e.get(), s);
             }
         }
         ud
@@ -2233,7 +2117,7 @@ mod tests {
                 use std::io::BufWriter;
 
                 let (l, _comments) = lexer::lex(&src, Fi(0));
-                let d = dashmap::DashMap::new();
+                let d = crate::hash::Names::default();
                 let mut p = P::new(&l, &d);
 
                 let mut buf = BufWriter::new(Vec::new());
@@ -2349,12 +2233,12 @@ import A.B.C hiding (foo)
      forall out pkA pkB propsB rowB propsA rowA select
    . GetPk (C pkA N) propsA
   => ReflectArray pkA
-  => HasMagicMapping rowA rowA
-  => AllColumns rowA select
-  => HasMagicSelect propsA rowA select select out
+  => HasFancyMapping rowA rowA
+  => AllEntries rowA select
+  => HasFancySelect propsA rowA select select out
   => GetPk (C pkB N) propsB
   => ReflectArray pkB
-  => HasMagicMapping rowB rowB
+  => HasFancyMapping rowB rowB
   => Table propsA rowA
   -> Table propsB rowB
   -> (Record out -> Record rowB)
@@ -2652,7 +2536,7 @@ a =
     fn minimal_c() {
         assert_snapshot!(p_module(
             r"
-module AccessRight where
+module Entitlement where
 
 f x =
   let
@@ -2784,7 +2668,7 @@ f :: forall n. Compare n (-1) GT => P n
         let src = format!("module A where\n\nx = {}\n", inner);
 
         let (l, _comments) = lexer::lex(&src, Fi(0));
-        let d = dashmap::DashMap::new();
+        let d = crate::hash::Names::default();
         let mut p = P::new(&l, &d);
         let m = module(&mut p).expect("module should parse");
         assert!(p.errors.is_empty(), "parse errors: {:?}", p.errors);
@@ -2811,5 +2695,29 @@ f :: forall n. Compare n (-1) GT => P n
             panic!("expected a single value declaration");
         };
         assert_eq!(nesting_depth(e), depth);
+    }
+
+    // A name that cannot be interned prints as `?` later, so waiting for a busy shard must never
+    // end in the name being dropped.
+    #[test]
+    fn interning_waits_for_a_busy_shard_instead_of_dropping_the_name() {
+        use super::*;
+        use crate::lexer;
+
+        let names = crate::hash::Names::default();
+        let foo = Ud::new("foo");
+        std::thread::scope(|s| {
+            // Holds foo's shard exclusively, far longer than a bounded retry would wait.
+            let shard = names.entry(foo);
+            let parsing = s.spawn(|| {
+                let (l, _comments) = lexer::lex("module A where\n\nfoo = 1\n", Fi(0));
+                let mut p = P::new(&l, &names);
+                module(&mut p).expect("module should parse");
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(shard);
+            parsing.join().unwrap();
+        });
+        assert_eq!(names.get(&foo).map(|n| n.value().clone()), Some("foo".to_string()));
     }
 }

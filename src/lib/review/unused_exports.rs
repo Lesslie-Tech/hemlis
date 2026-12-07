@@ -20,7 +20,7 @@ use crate::{ast, nr};
 
 pub const NAME: &str = "no-unused-exports";
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Options {
     /// Exports ending in one of these are entry points, e.g. `_Elixir`.
@@ -154,7 +154,7 @@ pub fn check(project: &ProjectData, ctx: &Context) -> Vec<Finding> {
             let span = entry
                 .map(|(_, e)| e.span)
                 .or_else(|| project.defines.get(&m.me)?.get(&name).map(|d| d.name))
-                .unwrap_or(ast::Span::Known(m.fi, (0, 0), (0, 0)));
+                .unwrap_or(ast::Span::known(m.fi, (0, 0), (0, 0)));
             // Drop the entry together with the separator that joins it to its neighbour: up to
             // the next entry's start, or, for the last entry, from the end of the previous one.
             // A sole entry stays: an empty export list is a different decision.
@@ -166,7 +166,7 @@ pub fn check(project: &ProjectData, ctx: &Context) -> Vec<Finding> {
                     Some(next) => (e.span.lo(), next.span.lo()),
                     None => (entries[i - 1].full.hi(), e.span.hi()),
                 };
-                Some(vec![Edit::Replace(ast::Span::Known(m.fi, lo, hi), String::new())])
+                Some(vec![Edit::Replace(ast::Span::known(m.fi, lo, hi), String::new())])
             });
             findings.push(Finding {
                 rule: NAME,
@@ -265,7 +265,7 @@ mod tests {
     fn globs() {
         assert!(glob_match("Data.*", "Data.Maybe"));
         assert!(!glob_match("Data.*", "Erl.Data.Maybe"));
-        assert!(glob_match("*Test*", "Accountec.ApiTest"));
+        assert!(glob_match("*Test*", "Foo.BarTest"));
         assert!(glob_match("Math", "Math"));
         assert!(!glob_match("Math", "Mathematics"));
     }

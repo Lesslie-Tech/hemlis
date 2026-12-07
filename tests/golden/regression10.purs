@@ -2,7 +2,7 @@ module T where
 
 f =
   case 1 of
-    SEK ->
+    EUR ->
       let
         a = b (-1.0) c
       in

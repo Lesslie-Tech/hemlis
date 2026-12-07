@@ -384,7 +384,7 @@ fn import_fix(project: &ProjectData, e: &nr::NRerrors) -> Option<Vec<Edit>> {
                     Some(next) => (span.lo(), next.lo()),
                     None => (spans[i - 1].hi(), span.hi()),
                 };
-                return Some(vec![Edit::Replace(ast::Span::Known(fi, lo, hi), String::new())]);
+                return Some(vec![Edit::Replace(ast::Span::known(fi, lo, hi), String::new())]);
             }
             None
         }
@@ -523,6 +523,10 @@ fn analyse(opts: &ReviewOptions, s: &Setup, baseline: &suppress::Baseline, warn:
     }
 
     let mut findings = module_findings(&project);
+    // The reachability rules share the exports rule's roots unless they were configured apart, in
+    // which case loading them again would scan the same files for the same answer.
+    let shared_ctx = s.want_exports && s.want_reach && s.reach_opts == s.export_opts;
+    let mut loaded: Option<unused_exports::Context> = None;
     if s.want_exports {
         let ctx = unused_exports::Context::load(&s.export_opts, &s.cfg_dir, s.edges_path(opts, &s.export_opts).as_deref());
         if warn {
@@ -531,14 +535,21 @@ fn analyse(opts: &ReviewOptions, s: &Setup, baseline: &suppress::Baseline, warn:
             }
         }
         findings.extend(unused_exports::check(&project, &ctx));
+        loaded = Some(ctx);
     }
     if s.want_reach {
-        let ctx = unused_exports::Context::load(&s.reach_opts, &s.cfg_dir, s.edges_path(opts, &s.reach_opts).as_deref());
-        if warn && !s.want_exports {
-            for warning in ctx.warnings.iter() {
-                eprintln!("WARN: {}", warning);
+        let ctx = match loaded.take().filter(|_| shared_ctx) {
+            Some(ctx) => ctx,
+            None => {
+                let ctx = unused_exports::Context::load(&s.reach_opts, &s.cfg_dir, s.edges_path(opts, &s.reach_opts).as_deref());
+                if warn && !s.want_exports {
+                    for warning in ctx.warnings.iter() {
+                        eprintln!("WARN: {}", warning);
+                    }
+                }
+                ctx
             }
-        }
+        };
         let liveness = reachability::compute(&project, &ctx);
         if s.selected(opts, reachability::UNREACHABLE) {
             findings.extend(reachability::check_unreachable(&project, &ctx, &liveness));
@@ -622,6 +633,8 @@ pub fn run_cli(opts: ReviewOptions, files: Vec<String>) -> i32 {
         };
         let failed = pass.read_errors;
         if !opts.fix {
+            // About to report and exit: freeing the project's millions of map nodes only delays it.
+            std::mem::forget(project);
             break (pass, failed);
         }
         let mut by_file: BTreeMap<&str, Vec<&Edit>> = BTreeMap::new();
@@ -802,7 +815,7 @@ fn apply_fixes(project: &ProjectData, by_file: BTreeMap<&str, Vec<&Edit>>) -> Re
         ranges.retain(|(lo, hi, _)| {
             !all.iter().any(|(lo2, hi2, _)| (lo2, hi2) != (lo, hi) && lo2 <= lo && hi <= hi2)
         });
-        ranges.sort_by(|a, b| b.0.cmp(&a.0));
+        ranges.sort_by_key(|a| std::cmp::Reverse(a.0));
         ranges.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         let mut out = m.src.clone();
         let mut last_lo = usize::MAX;
@@ -906,7 +919,7 @@ mod tests {
         let dir = temp_project("class-members");
         fs::write(
             dir.join("A.purs"),
-            "module A (class ColumnValue, render, defaultAlignment, unused) where\n\nclass ColumnValue v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
+            "module A (class CellDisplay, render, defaultAlignment, unused) where\n\nclass CellDisplay v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
         )
         .unwrap();
         fs::write(dir.join("B.purs"), "module B (main) where\n\nimport A as A\n\nmain :: Int\nmain = 1\n").unwrap();
@@ -918,7 +931,7 @@ mod tests {
         // not by name, and dropping one from the export list would most likely not compile.
         assert_eq!(
             a,
-            "module A (class ColumnValue, render, defaultAlignment) where\n\nclass ColumnValue v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
+            "module A (class CellDisplay, render, defaultAlignment) where\n\nclass CellDisplay v where\n  render :: v -> String\n  defaultAlignment :: v -> Int\n\nunused :: Int\nunused = 1\n",
             "{}",
             a
         );

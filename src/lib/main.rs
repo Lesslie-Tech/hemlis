@@ -1,5 +1,24 @@
 use std::{collections::BTreeSet, env};
 
+/// A run allocates a lot of fresh heap from every core at once. With glibc's default heap growth
+/// step that memory arrives in small pieces, backed by regular pages, and the threads spend much
+/// of their time contending on page faults. Growing the heap in large steps lets the kernel back
+/// it with transparent huge pages instead, which cuts the number of faults by orders of magnitude.
+/// That only happens when the system has transparent huge pages enabled for all mappings
+/// (`always`); otherwise this is harmless but does nothing.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tune_malloc() {
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_TOP_PAD: i32 = -2;
+    // Best effort: a failure only means the default behaviour.
+    unsafe { mallopt(M_TOP_PAD, 64 << 20) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn tune_malloc() {}
+
 use hemlis_lib::review::{self, ReviewOptions};
 use hemlis_lib::{list_warnings, parse_and_resolve_names, parse_modules, version, Flag as LibFlag};
 
@@ -56,6 +75,7 @@ Use `-` as a file to read from stdin, and `--` to end option parsing.
 ";
 
 fn main() {
+    tune_malloc();
     if env::args().len() == 1 {
         print!("{USAGE}");
         return;

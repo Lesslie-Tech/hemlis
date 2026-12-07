@@ -294,6 +294,22 @@ impl<'s> Printer<'s> {
         matches!(t, Typ::Paren(..)) && self.typ_would_break(t)
     }
 
+    /// A top-level `->`/`=>` chain (under any `forall`) that would break.
+    /// Its continuation lines only land right in a broken signature, so the
+    /// caller must relocate to `\n:: ` instead of gluing - else they land
+    /// at column 0 and don't parse.
+    fn typ_chain_would_break(&mut self, t: &Typ) -> bool {
+        Self::typ_is_chain(t) && self.typ_would_break(t)
+    }
+
+    fn typ_is_chain(t: &Typ) -> bool {
+        match t {
+            Typ::Arr(..) | Typ::Constrained(..) => true,
+            Typ::Forall(_, t) => Self::typ_is_chain(t),
+            _ => false,
+        }
+    }
+
     /// The `Typ` counterpart of `expr_would_break` - see its doc comment.
     fn typ_would_break(&mut self, t: &Typ) -> bool {
         let comment_idx_before = self.comment_idx;
@@ -775,7 +791,10 @@ impl<'s> Printer<'s> {
     fn print_sig_typ(&mut self, before: Span, typ: &Typ) {
         // Both branches must produce the same shape (`::` glued to `typ` on
         // its own line) or this wouldn't be a stable fixed point on reformat.
-        if Self::breaks_before(before, typ.span()) || self.typ_paren_would_break(typ) {
+        if Self::breaks_before(before, typ.span())
+            || self.typ_paren_would_break(typ)
+            || self.typ_chain_would_break(typ)
+        {
             self.indent_in();
             self.newline();
             self.raw(":: ");
@@ -801,7 +820,10 @@ impl<'s> Printer<'s> {
     /// The `type X = Typ` counterpart of `print_sig_typ` - a type alias's
     /// `=` breaks the same way a signature's `::` does.
     fn print_typ_alias_rhs(&mut self, before: Span, typ: &Typ) {
-        if Self::breaks_before(before, typ.span()) || self.typ_paren_would_break(typ) {
+        if Self::breaks_before(before, typ.span())
+            || self.typ_paren_would_break(typ)
+            || self.typ_chain_would_break(typ)
+        {
             self.raw(" =");
             self.indent_in();
             self.newline();
@@ -2905,12 +2927,11 @@ mod tests {
     use crate::ast::Fi;
     use crate::lexer;
     use crate::parser;
-    use dashmap::DashMap;
     use indoc::indoc;
 
     fn fmt(src: &str) -> String {
         let (toks, comments) = lexer::lex(src, Fi(0));
-        let names = DashMap::new();
+        let names = crate::hash::Names::default();
         let mut p = parser::P::new(&toks, &names);
         let m = parser::module(&mut p).expect("module should parse");
         assert!(p.errors.is_empty(), "parse errors: {:?}", p.errors);
@@ -2964,6 +2985,83 @@ mod tests {
         let out = fmt(src);
         assert_eq!(out, src);
         assert_idempotent(src);
+    }
+
+    /// `::` on the name's line with the arrow on the next used to print the
+    /// `->` at column 0, which doesn't parse.
+    #[test]
+    fn sig_arrow_chain_broken_after_glued_colons_relocates() {
+        let src = indoc! {"
+            module Foo where
+
+            f :: { a :: Int, b :: Int }
+              -> { a :: Int, b :: Int }
+            f r = r
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                f
+                  :: { a :: Int, b :: Int }
+                  -> { a :: Int, b :: Int }
+                f r = r
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn sig_constraint_chain_broken_after_glued_colons_relocates() {
+        let src = indoc! {"
+            module Foo where
+
+            f :: forall a. Show a => Eq a => a
+              -> Int
+            f _ = 1
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                f
+                  :: forall a
+                   . Show a
+                  => Eq a
+                  => a
+                  -> Int
+                f _ = 1
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn type_alias_arrow_chain_broken_after_glued_equals_relocates() {
+        let src = indoc! {"
+            module Foo where
+
+            type X = Int
+              -> Int
+        "};
+        assert_eq!(
+            fmt(src),
+            indoc! {"
+                module Foo where
+
+                type X =
+                  Int
+                  -> Int
+            "}
+        );
+        assert_idempotent(src);
+    }
+
+    #[test]
+    fn sig_flat_arrow_chain_stays_glued() {
+        assert_idempotent("module Foo where\n\nf :: Int -> Int\n");
     }
 
     /// A glued `let x = y in` is only for a body that stays flat: when the
@@ -3156,7 +3254,7 @@ mod tests {
         let out = fmt(src);
         assert_idempotent(&out);
         let (toks, comments) = lexer::lex(&out, Fi(0));
-        let names = DashMap::new();
+        let names = crate::hash::Names::default();
         let mut p = parser::P::new(&toks, &names);
         let m = parser::module(&mut p).expect("formatted output should still parse");
         assert!(p.errors.is_empty(), "parse errors: {:?}", p.errors);
@@ -4241,8 +4339,8 @@ mod tests {
               update
                 { payload:
                     List.singleton
-                      (Db.payload @\"type\" (selectedTypes # NonEmptyArray.map RowType.toStorageString))
-                , updatedColumns: List.singleton (Db.updatedColumn @\"status\")
+                      (Tb.payload @\"type\" (selectedTypes # NonEmptyArray.map RowType.toTextualString))
+                , updatedColumns: List.singleton (Tb.updatedColumn @\"status\")
                 }
                 tableRow
         "};
@@ -4262,7 +4360,7 @@ mod tests {
             empty
               :: forall a b
                . Union a
-                   ( balance :: Maybe Money.Money
+                   ( balance :: Maybe Value.Value
                    , currency :: Currency
                    )
                    b
@@ -4374,7 +4472,7 @@ mod tests {
             module Foo where
 
             run k m =
-              Wrap (m >>= veither (\\a -> case k a of Wrapped b -> b) (Applicative.pure >>> Applicative.pure))
+              Wrap (m >>= foldRes (\\a -> case k a of Wrapped b -> b) (Applicative.pure >>> Applicative.pure))
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -4815,7 +4913,7 @@ mod tests {
             module Foo where
 
             type Model =
-              { page :: PageModel
+              { page :: ViewState
               }
         "};
         let out = fmt(src);
@@ -4854,9 +4952,9 @@ mod tests {
 
             type T =
               { other :: Int
-              , action :: VariantStorable
-                  ( conversion :: ProxyStorable \"conversion\"
-                  , funding :: ProxyStorable \"funding\"
+              , action :: VariantWrapping
+                  ( conversion :: ProxyWrapping \"conversion\"
+                  , pricing :: ProxyWrapping \"pricing\"
                   )
               }
         "};
@@ -4869,9 +4967,9 @@ mod tests {
                 type T =
                   { other :: Int
                   , action ::
-                      VariantStorable
-                        ( conversion :: ProxyStorable \"conversion\"
-                        , funding :: ProxyStorable \"funding\"
+                      VariantWrapping
+                        ( conversion :: ProxyWrapping \"conversion\"
+                        , pricing :: ProxyWrapping \"pricing\"
                         )
                   }
             "}
@@ -5223,7 +5321,7 @@ mod tests {
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
             let (toks, comments) = lexer::lex(&src, Fi(0));
-            let names = DashMap::new();
+            let names = crate::hash::Names::default();
             let mut p = parser::P::new(&toks, &names);
             let Some(m) = parser::module(&mut p) else {
                 continue;
@@ -5361,13 +5459,13 @@ mod tests {
 
     #[test]
     fn merging_a_bare_type_import_with_its_data_ctors_keeps_only_the_data_ctors() {
-        // A bare `AccessRight` import is subsumed by `AccessRight(..)` for the
+        // A bare `Entitlement` import is subsumed by `Entitlement(..)` for the
         // same type - keep only the more complete one, not both.
         let src = indoc! {"
             module Foo where
 
-            import Storage.AccessRight (AccessRight)
-            import Storage.AccessRight (AccessRight(..), userHasAccess)
+            import Storage.Entitlement (Entitlement)
+            import Storage.Entitlement (Entitlement(..), userHasAccess)
 
             foo = 1
         "};
@@ -5376,7 +5474,7 @@ mod tests {
             out,
             indoc! {"
                 module Foo where
-                import Storage.AccessRight (AccessRight(..), userHasAccess)
+                import Storage.Entitlement (Entitlement(..), userHasAccess)
 
                 foo = 1
             "}
@@ -5462,7 +5560,7 @@ mod tests {
         let src = indoc! {"
             module Foo where
 
-            import Db.Type (Name, class GetPk, type (..), toSqlValue, (>>=), class GetIndex, fromSqlValue)
+            import Tb.Type (Name, class GetPk, type (..), toRowValue, (>>=), class GetIndex, fromRowValue)
 
             x = 1
         "};
@@ -5471,7 +5569,7 @@ mod tests {
             out,
             indoc! {"
                 module Foo where
-                import Db.Type (class GetIndex, class GetPk, type (..), Name, fromSqlValue, toSqlValue, (>>=))
+                import Tb.Type (class GetIndex, class GetPk, type (..), Name, fromRowValue, toRowValue, (>>=))
 
                 x = 1
             "}
@@ -5635,13 +5733,13 @@ mod tests {
             module Foo where
 
             tableLinkRow
-              :: Db.Table
-                   ( Db.Pk (\"row_a\" .. \"row_b\")
-                       .. Db.Index \"row_b\"
-                       .. Db.Name \"row_link_v0\"
+              :: Tb.Table
+                   ( Tb.Pk (\"row_a\" .. \"row_b\")
+                       .. Tb.Index \"row_b\"
+                       .. Tb.Name \"row_link_v0\"
                    )
                    LinkRowR
-            tableLinkRow = Db.table @\"row_link_v0\"
+            tableLinkRow = Tb.table @\"row_link_v0\"
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -5658,14 +5756,14 @@ mod tests {
             module Foo where
 
             tableLinkRow
-              :: Db.Table
-                   ( Db.Pk (\"row_a\" .. \"row_b\")
-                       .. Db.Index \"row_b\"
-                       .. Db.Name \"row_link_v0\"
+              :: Tb.Table
+                   ( Tb.Pk (\"row_a\" .. \"row_b\")
+                       .. Tb.Index \"row_b\"
+                       .. Tb.Name \"row_link_v0\"
                        -- NOTE: extra note
                    )
                    LinkRowR
-            tableLinkRow = Db.table @\"row_link_v0\"
+            tableLinkRow = Tb.table @\"row_link_v0\"
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -5683,21 +5781,21 @@ mod tests {
             module Foo where
 
             tableLinkRow
-              :: Db.Table
-                   ( Db.Index
+              :: Tb.Table
+                   ( Tb.Index
                        ( \"row_a\" .. \"row_b\" .. \"row_c\"
                          -- NOTE: extra note
                        )
                    )
                    LinkRowR
-            tableLinkRow = Db.table @\"row_link_v0\"
+            tableLinkRow = Tb.table @\"row_link_v0\"
         "};
         let out = fmt(src);
         assert_eq!(out, src);
         assert_idempotent(src);
     }
 
-    /// A comment on its own line between an App head (`Db.Index`) and its
+    /// A comment on its own line between an App head (`Tb.Index`) and its
     /// paren argument, still before the paren's contents, must stay right
     /// there - not get swallowed as pending state and misattributed to the
     /// argument paren's own "comment before its closing `)`" check.
@@ -5707,13 +5805,13 @@ mod tests {
             module Foo where
 
             tableLinkRow
-              :: Db.Table
-                   ( Db.Index
+              :: Tb.Table
+                   ( Tb.Index
                        -- NOTE: extra note
                        (\"row_a\" .. \"row_b\" .. \"row_c\")
                    )
                    LinkRowR
-            tableLinkRow = Db.table @\"row_link_v0\"
+            tableLinkRow = Tb.table @\"row_link_v0\"
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -5726,16 +5824,16 @@ mod tests {
             module Foo where
 
             tableLinkRow
-              :: Db.Table
-                   ( Db.Pk (\"row_a\" .. \"row_b\")
+              :: Tb.Table
+                   ( Tb.Pk (\"row_a\" .. \"row_b\")
                        -- NOTE: first index
-                       .. Db.Index (\"row_a\" .. \"row_c\")
+                       .. Tb.Index (\"row_a\" .. \"row_c\")
                        -- NOTE: second index
-                       .. Db.Index \"row_b\"
-                       .. Db.Name \"row_link_v0\"
+                       .. Tb.Index \"row_b\"
+                       .. Tb.Name \"row_link_v0\"
                    )
                    LinkRowR
-            tableLinkRow = Db.table @\"row_link_v0\"
+            tableLinkRow = Tb.table @\"row_link_v0\"
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -5751,9 +5849,9 @@ mod tests {
         let src = indoc! {"
             module Foo where
 
-            viewFundingItem
+            viewPricingItem
               isCreated
-              ( BankfileFundingItem
+              ( DocumentPricingItem
                   { additionalInformation
                   , amount
                   , valueDate
@@ -5831,7 +5929,7 @@ mod tests {
     /// paren) down near column 0 instead of hanging under their real column.
     #[test]
     fn doubly_nested_glued_literal_keeps_its_real_hang_column() {
-        // `# Storage.Transaction`/`# Veither.pure`/`# Just` now relocate off
+        // `# Storage.Interaction`/`# Results.pure`/`# Just` now relocate off
         // their multiline bracketed operands (see
         // `operator_after_a_multiline_bracketed_operand_relocates_even_when_source_glued_it`)
         // instead of staying glued the way the source wrote them.
@@ -5839,12 +5937,12 @@ mod tests {
             module Foo where
 
             x =
-              ( [ { id: TransactionId \"a\"
-                  , amount: MoneyString.moneyString SEK \"10.10\" # unreachableEither [ TO ]
+              ( [ { id: ActivityLabel \"a\"
+                  , amount: AmountLabel.amountLabel EUR \"10.10\" # unreachableResult [ TO ]
                   }
-                    # Storage.Transaction
+                    # Storage.Interaction
                 ]
-                  # Veither.pure
+                  # Results.pure
                   # Just
               )
         "};
@@ -5865,7 +5963,7 @@ mod tests {
 
             data Memory
               = Memory
-                  (Map CompanyId CompanyMem)
+                  (Map ClusterId ClusterMem)
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -5899,7 +5997,7 @@ mod tests {
             data Memory
               = Memory
                   -- NOTE: extra
-                  (Map CompanyId CompanyMem)
+                  (Map ClusterId ClusterMem)
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -6078,9 +6176,9 @@ mod tests {
             module Foo where
 
             type Table =
-              Db.Table
-                ( Db.Pk \"id\"
-                    .. Db.Index (\"region_id\" .. \"type\")
+              Tb.Table
+                ( Tb.Pk \"id\"
+                    .. Tb.Index (\"region_id\" .. \"type\")
                 )
                 Row
         "};
@@ -6097,9 +6195,9 @@ mod tests {
 
             type Route =
               Schema
-                ( Db.Pk \"key\"
-                    .. Db.Index \"row_b\"
-                    .. Db.Name \"row_idem_v0\"
+                ( Tb.Pk \"key\"
+                    .. Tb.Index \"row_b\"
+                    .. Tb.Name \"row_idem_v0\"
                 )
                 IdemRowR
         "};
@@ -6115,10 +6213,10 @@ mod tests {
             module Foo where
 
             tableIdemRow
-              :: Db.Table
-                   ( Db.Pk (\"key\")
-                       .. Db.Index \"row_b\"
-                       .. Db.Name \"row_idem_v0\"
+              :: Tb.Table
+                   ( Tb.Pk (\"key\")
+                       .. Tb.Index \"row_b\"
+                       .. Tb.Name \"row_idem_v0\"
                    )
                    IdemRowR
             tableIdemRow = x
@@ -6146,7 +6244,7 @@ mod tests {
         let src = indoc! {"
             module Foo where
 
-            type Table = Db.Table (Db.Pk \"id\" .. Db.Index (\"region_id\" .. \"type\")) Row
+            type Table = Tb.Table (Tb.Pk \"id\" .. Tb.Index (\"region_id\" .. \"type\")) Row
         "};
         let out = fmt(src);
         assert_eq!(out, src);
@@ -6214,20 +6312,20 @@ mod tests {
             unpack
               :: forall unpacked packed
                . Lacks \"type_index\" packed
-              => Db.Pack
-                   { balance :: Maybe Money.Money
+              => Tb.Pack
+                   { balance :: Maybe Value.Value
                    | unpacked
                    }
-                   { date_created :: Maybe ExDate
+                   { date_created :: Maybe OnDate
                    , type :: RowType
                    | packed
                    }
-              => { date_created :: Maybe ExDate
+              => { date_created :: Maybe OnDate
                  , type :: RowType
                  , type_index :: Int
                  | packed
                  }
-              -> { balance :: Maybe Money.Money
+              -> { balance :: Maybe Value.Value
                  | unpacked
                  }
             unpack = x
@@ -6596,7 +6694,7 @@ mod tests {
             foo =
               bar
                 # ( fromSerializable
-                      :: VariantStorable (pending :: ProxyStorable \"pending\")
+                      :: VariantWrapping (pending :: ProxyWrapping \"pending\")
                       -> Variant (pending :: Proxy \"pending\")
                   )
         "};

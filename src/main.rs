@@ -10,7 +10,7 @@ use std::sync::RwLock;
 use std::thread::sleep;
 use std::time::Duration;
 
-use ast::{Ast, Pos};
+use ast::Ast;
 use dashmap::DashMap;
 use futures::future::join_all;
 use hemlis_lib::*;
@@ -59,6 +59,15 @@ fn encoding_is_utf16() -> bool {
     }
 }
 
+/// A file id no other file has had. They were random, from a generator seeded with the clock's
+/// nanoseconds per thread: threads that started in the same tick drew the same ids, and two files
+/// sharing one lost their URI, source and everything else keyed by it, so some start-ups answered
+/// references with whole files missing.
+fn new_fi() -> ast::Fi {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    ast::Fi(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Store the column table for `fi`. Call whenever a file's source is stored.
 fn record_line_index(fi: ast::Fi, src: &str) {
     LINE_INDEX.insert(fi, source::LineIndex::new(src));
@@ -90,7 +99,7 @@ struct Backend {
 
     locked: RwLock<()>,
     has_started: RwLock<bool>,
-    names: DashMap<ast::Ud, String>,
+    names: hemlis_lib::hash::Names,
 
     fi_to_uri: DashMap<ast::Fi, Uri>,
     fi_to_ud: DashMap<ast::Fi, ast::Ud>,
@@ -99,21 +108,27 @@ struct Backend {
     fi_to_version: DashMap<ast::Fi, Option<i32>>,
     ud_to_fi: DashMap<ast::Ud, ast::Fi>,
 
+    /// Per module: the modules it imports itself (not those its names merely come from through a
+    /// re-export). Its resolution depends on their exports and nothing else of theirs.
+    imported_modules: DashMap<ast::Ud, BTreeSet<ast::Ud>>,
+    /// The other way round: who imports a module itself. These are re-resolved when its exports
+    /// change.
     importers: DashMap<ast::Ud, BTreeSet<ast::Ud>>,
-    imports: DashMap<ast::Ud, BTreeMap<Option<ast::Ud>, Vec<Export>>>,
+    imports: DashMap<ast::Ud, BTreeMap<Option<ast::Ud>, nr::Imported>>,
 
-    previouse_global_usages: DashMap<ast::Fi, BTreeSet<(Name, ast::Span, nr::Sort)>>,
-    // NOTE: Maybe I should remove these clones - but maybe there are bigger fish to fry in this
-    // codebase.
-    previouse_defines: DashMap<ast::Fi, BTreeSet<(Name, nr::DefineSpans)>>,
+    /// The names each file uses from other modules, so its usages can be found in `references`
+    /// again when it changes. Sorted.
+    used_in_file: DashMap<ast::Fi, Vec<Name>>,
+    /// The names each file defines (the spans are in `defines`). Sorted.
+    defined_in_file: DashMap<ast::Fi, Vec<Name>>,
 
     // The option here should always be Some - but `None` lets us do a better partition search
     // here.
     available_locals: DashMap<ast::Fi, BTreeSet<((usize, usize), Option<Name>)>>,
 
-    exports: DashMap<ast::Ud, Vec<Export>>,
+    exports: DashMap<ast::Ud, nr::ExportList>,
     modules: DashMap<ast::Ud, ast::Module>,
-    resolved: DashMap<ast::Ud, BTreeMap<(Pos, Pos), Name>>,
+    resolved: DashMap<ast::Ud, nr::ResolvedNames>,
     defines: DashMap<Name, nr::DefineSpans>,
     // TODO: Fields are technically not memory managed here - they are just always appended. This
     // should probably be fixed - but ATM computers are fast LOL.
@@ -188,12 +203,8 @@ impl Backend {
         let (line, col) = self.to_byte_pos(fi, pos);
         let pos = (line, col + 1);
         let lut = self.resolved.try_get(&m).try_unwrap()?;
-        let cur = lut.lower_bound(Bound::Included(&(pos, pos)));
-        let ((lo, hi), name) = cur.peek_prev()?;
-        if !(*lo <= pos && pos <= *hi) {
-            return None;
-        }
-        Some(*name)
+        let (_, name) = lut.at(pos)?;
+        Some(name)
     }
 
     fn resolve_name_and_range(&self, uri: &Uri, pos: Position) -> Option<(Name, Range)> {
@@ -202,12 +213,8 @@ impl Backend {
         let (line, col) = self.to_byte_pos(fi, pos);
         let pos = (line, col + 1);
         let lut = self.resolved.try_get(&m).try_unwrap()?;
-        let cur = lut.lower_bound(Bound::Included(&(pos, pos)));
-        let ((lo, hi), name) = cur.peek_prev()?;
-        if !(*lo <= pos && pos <= *hi) {
-            return None;
-        }
-        Some((*name, range(Some(fi), *lo, *hi)))
+        let ((lo, hi), name) = lut.at(pos)?;
+        Some((name, range(Some(fi), lo, hi)))
     }
 
     fn got_refresh(&self, fi: ast::Fi, version: Option<i32>) -> bool {
@@ -496,13 +503,21 @@ fn try_find_comments_before(source: &str, line: usize) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        StyleMode, format_hover_snippet, log_enabled, rewrite_hover_tag_brackets,
+        StyleMode, format_hover_snippet, log_enabled, new_fi, rewrite_hover_tag_brackets,
         strip_hover_comment_prefix,
     };
     use indoc::indoc;
     use std::str::FromStr;
     use tower_lsp_server::ls_types::{CodeActionOrCommand, Hover, HoverContents, TextEdit, Uri};
     use tracing::Level;
+
+    #[test]
+    fn file_ids_are_unique_across_threads() {
+        use rayon::prelude::*;
+        let ids: Vec<_> = (0..100_000).into_par_iter().map(|_| new_fi()).collect();
+        let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+    }
 
     #[test]
     fn log_keeps_own_and_framework_events_up_to_the_ceiling() {
@@ -532,11 +547,11 @@ mod tests {
 
     #[test]
     fn hover_snippet_dedents_short_definitions() {
-        let source = "        lookupSinkSatisfied :: Map StepId (Tuple StarBuck StarBuck) -> StarBuck\n        lookupSinkSatisfied amounts =\n\n          -- trailing comment";
+        let source = "        lookupItemSatisfied :: Map ItemId (Tuple Quantity Quantity) -> Quantity\n        lookupItemSatisfied amounts =\n\n          -- trailing comment";
 
         assert_eq!(
             format_hover_snippet(source, true),
-            "lookupSinkSatisfied :: Map StepId (Tuple StarBuck StarBuck) -> StarBuck\nlookupSinkSatisfied amounts ="
+            "lookupItemSatisfied :: Map ItemId (Tuple Quantity Quantity) -> Quantity\nlookupItemSatisfied amounts ="
         );
     }
 
@@ -837,11 +852,12 @@ mod tests {
             ud_to_fi: Default::default(),
             uri_to_fi: Default::default(),
             fi_to_version: Default::default(),
+            imported_modules: Default::default(),
             importers: Default::default(),
             imports: Default::default(),
             available_locals: Default::default(),
-            previouse_defines: Default::default(),
-            previouse_global_usages: Default::default(),
+            used_in_file: Default::default(),
+            defined_in_file: Default::default(),
             exports,
             modules: Default::default(),
             resolved: Default::default(),
@@ -2907,29 +2923,29 @@ mod tests {
     #[tokio::test]
     async fn remove_unused_constructors_single_constructor_data() {
         // A single-constructor `data` type (not a newtype, so not Coercible) used only as a type:
-        // dropping `(..)` is safe. Mirrors Money.StarBuck. (PAY-3260)
+        // dropping `(..)` is safe. (PAY-3260)
         assert_code_action(
             indoc! {"
                 === Lib.purs ===
                 module Lib where
 
-                data StarBuck = StarBuck Int
+                data Quantity = Quantity Int
 
                 === Test.purs ===
                 module Test where
 
-                import Lib (StarBuck(..))
+                import Lib (Quantity(..))
                                     ^ RemoveUnusedConstructors
 
-                foo :: StarBuck -> StarBuck
+                foo :: Quantity -> Quantity
                 foo x = x
             "},
             indoc! {"
                 module Test where
 
-                import Lib (StarBuck)
+                import Lib (Quantity)
 
-                foo :: StarBuck -> StarBuck
+                foo :: Quantity -> Quantity
                 foo x = x
             "},
         )
@@ -3936,7 +3952,7 @@ mod tests {
         assert_no_code_action(indoc! {"
                 module Test where
 
-                data Permission = RequiresCounterSignFrom (List UserId)
+                data Permission = RequiresAdditionalOwner (List UserId)
                                                           ^ Remove unnecessary parenthesis
             "})
         .await;
@@ -3947,7 +3963,7 @@ mod tests {
         assert_no_code_action(indoc! {"
                 module Test where
 
-                newtype BankfilesPayableId = BankfilesPayableId (Tuple EndToEndId String)
+                newtype DocumentsRecordsId = DocumentsRecordsId (Tuple TraceKeyId String)
                                                                 ^ Remove unnecessary parenthesis
             "})
         .await;
@@ -4722,13 +4738,15 @@ impl LanguageServer for Backend {
     ) -> Result<Option<WorkspaceSymbolResponse>> {
         self.await_scanned().await;
         let mut symbols = Vec::new();
-        for i in self.previouse_defines.iter() {
+        for i in self.defined_in_file.iter() {
             let fi = i.key();
-            let names = i.value();
-            for (Name(scope, ns, n, vis), at) in names.iter() {
+            for name in i.value().iter() {
+                let Name(scope, ns, n, vis) = name;
                 if *vis != Visibility::Public {
                     continue;
                 }
+                let Some(at) = self.defines.get(name) else { continue };
+                let at = at.value();
                 let n = self.name_(n);
                 let ns = self.name_(ns);
                 if Some(fi) != at.name.fi().as_ref() {
@@ -4793,12 +4811,13 @@ impl LanguageServer for Backend {
         } else {
             return Err(error(line!(), "File not loaded"));
         };
-        if let Some(names) = self.previouse_defines.try_get(&fi_inner).try_unwrap() {
-            for (Name(scope, _, n, vis), at) in names.iter() {
-                let at = at.name;
+        if let Some(names) = self.defined_in_file.try_get(&fi_inner).try_unwrap() {
+            for name in names.iter() {
+                let Name(scope, _, n, vis) = name;
                 if *vis != Visibility::Public {
                     continue;
                 }
+                let Some(at) = self.defines.get(name).map(|d| d.name) else { continue };
                 let fi = if let Some(fi) = at.fi() { fi } else { continue };
                 let name = match self.names.try_get(n).try_unwrap() {
                     Some(n) => n.clone(),
@@ -5138,7 +5157,7 @@ impl LanguageServer for Backend {
         for (_, f) in fixables.iter() {
             match f {
                 Fixable::DeleteUnusedImport(at) => {
-                    let is_entire_line = matches!(at, ast::Span::Known(_, (_, 0), _));
+                    let is_entire_line = matches!(at.parts(), Some((_, (_, 0), _)));
                     if is_entire_line {
                         delete_all.push(span_to_range(&at.and_one_more_char()));
                     } else {
@@ -5267,7 +5286,7 @@ impl LanguageServer for Backend {
                         })
                         .collect();
 
-                    let all_exports: BTreeMap<ast::Ud, Vec<nr::Export>> = self
+                    let all_exports: BTreeMap<ast::Ud, nr::ExportList> = self
                         .exports
                         .iter()
                         .map(|x| (*x.key(), x.value().clone()))
@@ -5473,8 +5492,8 @@ impl LanguageServer for Backend {
                                 // How similar is this module's name to what the user typed?
                                 // When a namespace qualifier was typed (e.g. `Foo.bar`), use the
                                 // structured alias-match scoring (exact > ends-with > contains >
-                                // PascalCase letter overlap) so that e.g. `Kanon.Table` ranks above
-                                // `Ganon` for qualifier `Kanon`.
+                                // PascalCase letter overlap) so that e.g. `Foo.Table` ranks above
+                                // `Fob` for qualifier `Foo`.
                                 // When a bare name was typed (e.g. `bar`), use edit-distance similarity
                                 // against the export name as a weaker hint (e.g. `Map` for `map`).
                                 let module_sim = if let Some(ns_alias) = ns {
@@ -6376,7 +6395,7 @@ fn nrerror_turn_into_fixables(error: &NRerrors) -> Vec<(ast::Span, Fixable)> {
     }
 }
 
-fn format_name(ns: Option<ast::Ud>, n: ast::Ud, names: &DashMap<ast::Ud, String>) -> String {
+fn format_name(ns: Option<ast::Ud>, n: ast::Ud, names: &hemlis_lib::hash::Names) -> String {
     match (
         names
             .try_get(&ns.unwrap_or(ast::Ud(0, '_')))
@@ -6395,7 +6414,7 @@ fn as_import(
     scope: nr::Scope,
     is_constructor: bool,
     name: ast::Ud,
-    names: &DashMap<ast::Ud, String>,
+    names: &hemlis_lib::hash::Names,
 ) -> String {
     assert!(!is_constructor || scope == nr::Scope::Type);
     let name = if let Some(name) = names.try_get(&name).try_unwrap() {
@@ -6423,7 +6442,7 @@ fn as_import(
 
 pub fn nrerror_turn_into_diagnostic(
     error: NRerrors,
-    names: &DashMap<ast::Ud, String>,
+    names: &hemlis_lib::hash::Names,
 ) -> tower_lsp_server::ls_types::Diagnostic {
     match error {
         NRerrors::Unknown(scope, ns, n, s) => create_error(
@@ -6921,7 +6940,7 @@ impl Backend {
                 .collect::<Vec<_>>(),
         );
 
-        self.resolved.insert(me, resolved);
+        self.resolved.insert(me, resolved.into());
 
         {
             let mut us = self.references.entry(me).or_default();
@@ -6935,6 +6954,8 @@ impl Backend {
                 }
                 assert!(us.insert(k, v).is_none());
             }
+            // A name nothing refers to any more would otherwise stay as an empty entry forever.
+            us.retain(|_, v| !v.is_empty());
         }
 
         {
@@ -6946,50 +6967,37 @@ impl Backend {
         }
 
         {
-            let new = defines.into_iter().collect::<BTreeSet<_>>();
+            let new_names: Vec<Name> = defines.keys().copied().collect();
             let old = self
-                .previouse_defines
-                .insert(fi, new.clone())
+                .defined_in_file
+                .insert(fi, new_names.clone())
                 .unwrap_or_default();
-
-            // Technically, we only need to remove the names which are not just deleted and not
-            // moved. But this is easier to reason about.
-            for (name, _) in old.difference(&new) {
-                self.defines.remove(name);
+            // Overwrite first and drop what is gone after, so a name that stays is never missing.
+            for (name, spans) in defines {
+                self.defines.insert(name, spans);
             }
-            for (name, pos) in new.difference(&old) {
-                self.defines.insert(*name, pos.clone());
+            for name in old.iter().filter(|n| new_names.binary_search(n).is_err()) {
+                self.defines.remove(name);
             }
         }
 
         {
-            let new = global_usages
-                .into_iter()
-                .flat_map(|(name, xx)| xx.into_iter().map(move |(pos, sort)| (name, pos, sort)))
-                .collect::<BTreeSet<_>>();
             let old = self
-                .previouse_global_usages
-                .insert(fi, new.clone())
+                .used_in_file
+                .insert(fi, global_usages.keys().copied().collect())
                 .unwrap_or_default();
-            for (name, pos, sort) in old.difference(&new) {
-                if let Some(mut e) = self.references.get_mut(&name.1)
-                    && let Some(e) = e.get_mut(name)
-                {
-                    e.remove(&(*pos, *sort));
-                }
-            }
-
-            for (name, pos, sort) in new.difference(&old) {
+            for (name, usages) in &global_usages {
                 let mut e = self.references.entry(name.1).or_default();
-                e.entry(*name)
-                    .or_default()
-                    .insert((*pos, *sort));
+                replace_file_entries(e.entry(*name).or_default(), fi, usages);
+            }
+            for name in old.iter().filter(|n| !global_usages.contains_key(n)) {
+                self.forget_file_references(name, fi);
             }
         }
 
         let exports_changed = {
             let new_hash = hash_exports(&exports);
-            let exports_changed = if let Some(old) = self.exports.insert(me, exports) {
+            let exports_changed = if let Some(old) = self.exports.insert(me, exports.into()) {
                 new_hash != hash_exports(&old)
             } else {
                 true
@@ -7004,43 +7012,42 @@ impl Backend {
         };
 
         {
+            let new_imported: BTreeSet<ast::Ud> = n
+                .imports
+                .values()
+                .flat_map(|from| from.keys().copied())
+                .filter(|from| *from != me)
+                .collect();
             let new_imports: BTreeMap<_, _> = n
                 .imports
                 .into_iter()
-                .map(|(k, v)| (k, v.into_values().flatten().collect::<Vec<_>>()))
+                .map(|(k, v)| (k, nr::Imported::concat(v.values())))
                 .collect();
-            let old_imports = self
-                .imports
-                .insert(me, new_imports.clone())
+            self.imports.insert(me, new_imports);
+            let old_imported = self
+                .imported_modules
+                .insert(me, new_imported.clone())
                 .unwrap_or_default();
-            let new_imports = new_imports
-                .values()
-                .flat_map(|x| {
-                    x.iter()
-                        .flat_map(|x| x.to_names().into_iter().map(|x| x.module()))
-                })
-                .collect::<BTreeSet<ast::Ud>>();
-            let old_imports = old_imports
-                .values()
-                .flat_map(|x| {
-                    x.iter()
-                        .flat_map(|x| x.to_names().into_iter().map(|x| x.module()))
-                })
-                .collect::<BTreeSet<ast::Ud>>();
-            for x in old_imports.difference(&new_imports) {
-                self.importers
-                    .entry(*x)
-                    .or_default()
-                    .remove(&me);
+            for x in old_imported.difference(&new_imported) {
+                self.importers.entry(*x).or_default().remove(&me);
             }
-            for x in new_imports.difference(&old_imports) {
-                self.importers
-                    .entry(*x)
-                    .or_default()
-                    .insert(me);
+            for x in new_imported.difference(&old_imported) {
+                self.importers.entry(*x).or_default().insert(me);
             }
         }
         Some((exports_changed, n.me))
+    }
+
+    /// Forget everything `fi` refers to `name` with, dropping the entry once nothing refers to it.
+    fn forget_file_references(&self, name: &Name, fi: ast::Fi) {
+        if let Some(mut e) = self.references.get_mut(&name.1)
+            && let Some(set) = e.get_mut(name)
+        {
+            replace_file_entries(set, fi, &BTreeSet::new());
+            if set.is_empty() {
+                e.remove(name);
+            }
+        }
     }
 
     #[instrument(skip(self))]
@@ -7053,7 +7060,6 @@ impl Backend {
         // TODO: This can be way way smarter, currently it only runs on changed exports.
         // Some exteions include: Lineage tracking - saying letting me know what parts actually
         // changed.
-        let name = Name(Scope::Module, me, me, Visibility::Public);
         let mut to_notify = Vec::new();
         let mut checked = BTreeSet::new();
         let mut to_check: BTreeSet<ast::Ud> = self
@@ -7080,18 +7086,14 @@ impl Backend {
                     let fi = *self.ud_to_fi.try_get(x).try_unwrap()?;
                     let version = *self.fi_to_version.try_get(&fi).try_unwrap()?;
                     tracing::debug!("RESOLVING {:?} {}", x, to_check.len());
-                    let _ = self.resolve_module(m, fi, version);
+                    let exports_changed = self
+                        .resolve_module(m, fi, version)
+                        .is_some_and(|(changed, _)| changed);
                     Some((
                         **x,
-                        if self
-                            .exports
-                            .try_get(x)
-                            .try_unwrap()
-                            .map(|ex| ex.iter().any(|x| x.contains(name)))
-                            .unwrap_or(false)
-                        {
-                            tracing::debug!("REEXPORT {:?} {}", x, to_check.len());
-                            // It's a re-export which means we need to check everything that imports this as well!
+                        if exports_changed {
+                            tracing::debug!("EXPORTS CHANGED {:?} {}", x, to_check.len());
+                            // Whatever imports this module sees different exports as well.
                             self.importers
                                 .try_get(x)
                                 .try_unwrap()
@@ -7178,6 +7180,7 @@ impl Backend {
     #[instrument(skip(self, source))]
     fn parse(&self, fi: ast::Fi, source: &'_ str) -> (Option<ast::Module>, ast::Fi) {
         let (l, _comments) = lexer::lex(source, fi);
+        // Interning waits on `names`, so callers must not hold a guard on it (none do today).
         let mut p = parser::P::new(&l, &self.names);
         let m = parser::module(&mut p);
         self.syntax_errors.insert(
@@ -7210,7 +7213,7 @@ impl Backend {
         match self.uri_to_fi.try_entry(uri.clone()) {
             Some(dashmap::Entry::Occupied(v)) => Some(*v.get()),
             Some(dashmap::Entry::Vacant(v)) => {
-                let fi = ast::Fi(sungod::Ra::ggen::<usize>());
+                let fi = new_fi();
                 v.insert(fi);
                 Some(fi)
             }
@@ -7288,6 +7291,11 @@ impl Backend {
                         self.exports.remove(&old_me);
                         self.resolved.remove(&old_me);
                         self.imports.remove(&old_me);
+                        if let Some((_, old)) = self.imported_modules.remove(&old_me) {
+                            for x in old {
+                                self.importers.entry(x).or_default().remove(&old_me);
+                            }
+                        }
                         self.importers.remove(&old_me);
                         self.references.remove(&old_me);
                     }
@@ -7334,18 +7342,14 @@ impl Backend {
         self.available_locals.remove(&fi);
         LINE_INDEX.remove(&fi);
 
-        if let Some((_, old)) = self.previouse_defines.remove(&fi) {
-            for (name, _) in old.iter() {
+        if let Some((_, old)) = self.defined_in_file.remove(&fi) {
+            for name in old.iter() {
                 self.defines.remove(name);
             }
         }
-        if let Some((_, old)) = self.previouse_global_usages.remove(&fi) {
-            for (name, pos, sort) in old.iter() {
-                if let Some(mut e) = self.references.get_mut(&name.1)
-                    && let Some(e) = e.get_mut(name)
-                {
-                    e.remove(&(*pos, *sort));
-                }
+        if let Some((_, old)) = self.used_in_file.remove(&fi) {
+            for name in old.iter() {
+                self.forget_file_references(name, fi);
             }
         }
 
@@ -7362,12 +7366,9 @@ impl Backend {
         self.resolved.remove(&me);
         self.references.remove(&me);
 
-        if let Some((_, old_imports)) = self.imports.remove(&me) {
-            let old_imports = old_imports
-                .values()
-                .flat_map(|x| x.iter().flat_map(|x| x.to_names().into_iter().map(|x| x.module())))
-                .collect::<BTreeSet<ast::Ud>>();
-            for x in old_imports {
+        self.imports.remove(&me);
+        if let Some((_, old)) = self.imported_modules.remove(&me) {
+            for x in old {
                 self.importers.entry(x).or_default().remove(&me);
             }
         }
@@ -7378,6 +7379,26 @@ impl Backend {
         self.importers.remove(&me);
         to_notify
     }
+}
+
+/// Make `fi`'s part of `set` equal `new`, leaving the rest alone. Spans order by file first, so a
+/// file's entries sit together.
+fn replace_file_entries(
+    set: &mut BTreeSet<(ast::Span, nr::Sort)>,
+    fi: ast::Fi,
+    new: &BTreeSet<(ast::Span, nr::Sort)>,
+) {
+    let start = (ast::Span::known(fi, (0, 0), (0, 0)), nr::Sort::Def);
+    let gone: Vec<_> = set
+        .range(start..)
+        .take_while(|(s, _)| s.fi() == Some(fi))
+        .filter(|x| !new.contains(x))
+        .copied()
+        .collect();
+    for x in &gone {
+        set.remove(x);
+    }
+    set.extend(new.iter().copied());
 }
 
 fn hash_exports(exports: &[Export]) -> u64 {
@@ -7544,13 +7565,14 @@ async fn main() {
         uri_to_fi: DashMap::new(),
         fi_to_version: DashMap::new(),
 
+        imported_modules: DashMap::new(),
         importers: DashMap::new(),
         imports: DashMap::new(),
 
         available_locals: DashMap::new(),
 
-        previouse_defines: DashMap::new(),
-        previouse_global_usages: DashMap::new(),
+        used_in_file: DashMap::new(),
+        defined_in_file: DashMap::new(),
 
         exports,
         modules: DashMap::new(),

@@ -1,14 +1,49 @@
 use crate::ast::{self, Ast, Pos};
 use dashmap::DashMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use tracing::instrument;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize,
 )]
 pub enum Visibility {
-    Private(Pos),
+    // Compact because every `Name` carries one; this is a start position, `Span::lo_compact`.
+    Private((u32, u32)),
     Public,
+}
+
+/// The names a module resolved, by source range, for finding the one at a position. Kept as a
+/// sorted `Vec` with compact positions because it holds an entry per identifier in the file.
+#[derive(Debug, Default)]
+pub struct ResolvedNames(Vec<(CompactPos, CompactPos, Name)>);
+
+/// A position with `u32` line and column, for the structures that hold one per identifier.
+type CompactPos = (u32, u32);
+
+impl From<BTreeMap<(Pos, Pos), Name>> for ResolvedNames {
+    fn from(m: BTreeMap<(Pos, Pos), Name>) -> Self {
+        let narrow = |(l, c): Pos| (l as u32, c as u32);
+        ResolvedNames(
+            m.into_iter()
+                .map(|((lo, hi), n)| (narrow(lo), narrow(hi), n))
+                .collect(),
+        )
+    }
+}
+
+impl ResolvedNames {
+    /// The last entry that starts before `pos`, if its range covers `pos`.
+    pub fn at(&self, pos: Pos) -> Option<((Pos, Pos), Name)> {
+        let p = (pos.0 as u32, pos.1 as u32);
+        let i = self.0.partition_point(|(lo, hi, _)| (*lo, *hi) < (p, p));
+        let (lo, hi, name) = self.0.get(i.checked_sub(1)?)?;
+        if !(*lo <= p && p <= *hi) {
+            return None;
+        }
+        let widen = |(l, c): (u32, u32)| (l as usize, c as usize);
+        Some(((widen(*lo), widen(*hi)), *name))
+    }
 }
 
 #[derive(
@@ -91,6 +126,14 @@ impl Export {
         }
     }
 
+    pub fn names(&self) -> impl Iterator<Item = Name> + '_ {
+        let (n, xs): (Name, &[Name]) = match self {
+            Export::ConstructorsAll(n, xs, _) | Export::ConstructorsSome(n, xs, _) => (*n, xs),
+            Export::Just(n) => (*n, &[]),
+        };
+        std::iter::once(n).chain(xs.iter().copied())
+    }
+
     pub fn to_names(&self) -> Vec<Name> {
         match self {
             Export::ConstructorsAll(n, xs, _) | Export::ConstructorsSome(n, xs, _) => {
@@ -100,6 +143,51 @@ impl Export {
         }
     }
 }
+
+/// A module's exports. Shared, so a module that imports another whole (most imports) points at its
+/// list instead of holding a copy of it.
+pub type ExportList = Arc<Vec<Export>>;
+
+/// What an import brings in, as the lists it was built from. Iterating goes through them in order.
+#[derive(Debug, Clone, Default)]
+pub struct Imported {
+    lists: Vec<ExportList>,
+    len: usize,
+}
+
+impl Imported {
+    pub fn iter(&self) -> impl Iterator<Item = &Export> {
+        self.lists.iter().flat_map(|l| l.iter())
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn push(&mut self, list: ExportList) {
+        self.len += list.len();
+        self.lists.push(list);
+    }
+
+    /// Everything in `others`, in order, still sharing their lists.
+    pub fn concat<'a>(others: impl IntoIterator<Item = &'a Imported>) -> Imported {
+        let mut out = Imported::default();
+        for o in others {
+            out.lists.extend(o.lists.iter().cloned());
+            out.len += o.len;
+        }
+        out
+    }
+}
+
+/// Where in `N::imports` (module, export, member) an imported name sits; orders like a scan does.
+type ImportPos = (ast::Ud, usize, usize);
+type FxHashMap<K, V> = HashMap<K, V, crate::hash::FxBuild>;
+type ImportsByName = FxHashMap<(Scope, ast::Ud), (ImportPos, Name)>;
 
 // Deliberately not `Copy` so you always use it right
 #[derive(Debug)]
@@ -175,7 +263,7 @@ impl DefineSpans {
 pub struct N<'s> {
     pub me: ast::Ud,
 
-    pub global_exports: &'s DashMap<ast::Ud, Vec<Export>>,
+    pub global_exports: &'s DashMap<ast::Ud, ExportList>,
     pub global_usages: BTreeMap<Name, BTreeSet<(ast::Span, Sort)>>,
 
     pub references: BTreeMap<Name, BTreeSet<(ast::Span, Sort)>>,
@@ -199,7 +287,10 @@ pub struct N<'s> {
 
     pub defines: BTreeMap<Name, DefineSpans>,
     pub locals: Vec<Name>,
-    pub imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Vec<Export>>>,
+    pub imports: BTreeMap<Option<ast::Ud>, BTreeMap<ast::Ud, Imported>>,
+    // Lookup index over `imports`: per alias, `(scope, name)` -> the name a scan of `imports` in
+    // order (module, then export, then member) would find first. Kept in sync by `add_imported`.
+    import_index: FxHashMap<Option<ast::Ud>, ImportsByName>,
 
     // Term-scope names declared as members of a `class`: used through instances, not by name, so
     // `no-unused-exports` must never report them and `--fix` must never drop them from the
@@ -215,7 +306,7 @@ pub struct N<'s> {
 }
 
 impl<'s> N<'s> {
-    pub fn new(me: ast::Ud, global_exports: &'s DashMap<ast::Ud, Vec<Export>>) -> Self {
+    pub fn new(me: ast::Ud, global_exports: &'s DashMap<ast::Ud, ExportList>) -> Self {
         Self {
             me,
             references: BTreeMap::new(),
@@ -230,6 +321,7 @@ impl<'s> N<'s> {
             newtypes: BTreeSet::new(),
             derived_types: BTreeSet::new(),
             imports: BTreeMap::new(),
+            import_index: FxHashMap::default(),
             defines: BTreeMap::new(),
             locals: Vec::new(),
             class_members: BTreeSet::new(),
@@ -239,7 +331,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn is_used(&self, name: &Name) -> bool {
         (if let Some(usages) = self.references.get(name) {
             usages.iter().any(|(_, sort)| sort.is_ref())
@@ -252,7 +344,7 @@ impl<'s> N<'s> {
         })
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn check_imports(
         &mut self,
         ast::ImportDecl {
@@ -289,7 +381,7 @@ impl<'s> N<'s> {
         }
 
         if !names.is_none() {
-            let valid: Vec<Export> = self
+            let valid: ExportList = self
                 .global_exports
                 .get(&from.0 .0)
                 .map(|x| x.value().clone())
@@ -366,11 +458,13 @@ impl<'s> N<'s> {
                                         && !self.derived_types.contains(&proper_name.0.0)
                                     {
                                         is_entire_thing_unused = false;
-                                        let del_span = match (&proper_name.0 .1, all_span) {
-                                            (
-                                                ast::Span::Known(fi, _, name_hi),
-                                                ast::Span::Known(_, _, all_hi),
-                                            ) => ast::Span::Known(*fi, *name_hi, *all_hi),
+                                        let del_span = match (
+                                            proper_name.0 .1.parts(),
+                                            all_span.parts(),
+                                        ) {
+                                            (Some((fi, _, name_hi)), Some((_, _, all_hi))) => {
+                                                ast::Span::known(fi, name_hi, all_hi)
+                                            }
                                             _ => *all_span,
                                         };
                                         // Anchor the diagnostic/action over the whole `Type(..)`
@@ -435,12 +529,12 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn push(&mut self) -> Sf {
         Sf(self.locals.len())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn pop(&mut self, Sf(l): Sf, end: ast::Span) {
         for n in self.locals.iter().skip(l) {
             if n.scope() != Scope::Type
@@ -466,7 +560,7 @@ impl<'s> N<'s> {
         self.locals.truncate(l)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn def(&mut self, word: ast::Span, entire: ast::Span, name: Name, ignore_error: bool) {
         match self.defines.entry(name) {
             std::collections::btree_map::Entry::Vacant(v) => {
@@ -486,7 +580,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn def_global(
         &mut self,
         scope: Scope,
@@ -499,15 +593,15 @@ impl<'s> N<'s> {
         self.def(word, entire, name, is_redecl)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn def_local(&mut self, scope: Scope, u: ast::Ud, word: ast::Span, entire: ast::Span) {
-        let name = Name(scope, self.me, u, Visibility::Private(entire.lo()));
+        let name = Name(scope, self.me, u, Visibility::Private(entire.lo_compact()));
         self.locals.push(name);
 
         self.def(word, entire, name, false)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn add_usage(&mut self, name: Name, word: ast::Span, sort: Sort) {
         self.resolved.insert((word.lo(), word.hi()), name);
         self.record_usage(name, word, sort);
@@ -535,48 +629,36 @@ impl<'s> N<'s> {
     // (or whatever is in scope when unqualified). Count those as used, at the keyword, without
     // reporting anything when they do not resolve; the compiler already does that.
     fn use_desugared(&mut self, m: Option<ast::Ud>, name: &str, at: ast::Span) {
-        let matches = self.resolve_inner(Term, m, ast::Ud::new(name));
-        if matches.len() == 1 {
-            let found = *matches.iter().next().unwrap();
+        if let Some(found) = self.resolve_inner(Term, m, ast::Ud::new(name)) {
             self.record_usage(found, at, Sort::Ref);
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn resolve(&mut self, scope: Scope, m: Option<ast::Ud>, n: ast::S<ast::Ud>) -> Option<Name> {
         let s = n.1;
         let n = n.0;
-        let unique_matches = self.resolve_inner(scope, m, n);
-
-        for name in unique_matches.iter().copied() {
-            self.add_usage(name, s, Sort::Ref);
+        let found = self.resolve_inner(scope, m, n);
+        match found {
+            Some(name) => self.add_usage(name, s, Sort::Ref),
+            None => self.errors.push(NRerrors::Unknown(scope, m, n, s)),
         }
-
-        match unique_matches.len() {
-            0 => self.errors.push(NRerrors::Unknown(scope, m, n, s)),
-            1 => (),
-            _ => self
-                .errors
-                .push(NRerrors::NameConflict(unique_matches.clone(), s)),
-        }
-        unique_matches.first().copied()
+        found
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn resolveq(&mut self, scope: Scope, m: Option<ast::Qual>, n: ast::S<ast::Ud>) -> Option<Name> {
         let s = n.span().merge(m.span());
         match m {
             Some(m) => {
                 let ns_span = m.0 .1;
-                let unique_matches = self.resolve_inner(Namespace, None, m.0 .0);
-                for name in unique_matches.iter().copied() {
-                    self.add_usage(name, ns_span, Sort::Ref);
-                }
-
-                if unique_matches.is_empty() {
-                    self.errors
-                        .push(NRerrors::Unknown(scope, Some(m.0 .0), n.0, s));
-                    return None;
+                match self.resolve_inner(Namespace, None, m.0 .0) {
+                    Some(name) => self.add_usage(name, ns_span, Sort::Ref),
+                    None => {
+                        self.errors
+                            .push(NRerrors::Unknown(scope, Some(m.0 .0), n.0, s));
+                        return None;
+                    }
                 }
                 self.resolve(scope, Some(m.0 .0), n)
             }
@@ -584,7 +666,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn find_local(&self, ss: Scope, n: ast::Ud) -> Option<Name> {
         self.locals
             .iter()
@@ -592,47 +674,32 @@ impl<'s> N<'s> {
             .copied()
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     // For `A.B.C.foo` does `A.B.C` resolve to the module - or does it resolve to `foo`?
-    fn resolve_inner(&self, ss: Scope, m: Option<ast::Ud>, n: ast::Ud) -> BTreeSet<Name> {
+    fn resolve_inner(&self, ss: Scope, m: Option<ast::Ud>, n: ast::Ud) -> Option<Name> {
         // NOTE: There's a strict hirarcy in purs where names are resolved
         //  1. Locals - trumps everything
         //  2. Globals from module
         //  3. Imports
         //  It doesn't matter if the import is into the global namespace - it's fine to shadow them
         //  according to purs.
-        [
-            if m.is_none() {
-                self.find_local(ss, n).into_iter().collect::<BTreeSet<_>>()
-            } else {
-                BTreeSet::new()
-            },
-            if self
-                .defines
-                .contains_key(&Name(ss, self.me, n, Visibility::Public))
-                && m.is_none()
-            {
-                [Name(ss, self.me, n, Visibility::Public)].into()
-            } else {
-                BTreeSet::new()
-            },
-            self.imports
-                .get(&m)
-                .iter()
-                .flat_map(|x| {
-                    x.values()
-                        .flatten()
-                        .flat_map(|i| i.to_names())
-                        .find(|p| p.is(ss, n))
-                })
-                .collect(),
-        ]
-        .into_iter()
-        .find(|x| !x.is_empty())
-        .unwrap_or_default()
+        // Each step yields at most one name, so the first hit is the answer.
+        if m.is_none() {
+            if let Some(local) = self.find_local(ss, n) {
+                return Some(local);
+            }
+            let own = Name(ss, self.me, n, Visibility::Public);
+            if self.defines.contains_key(&own) {
+                return Some(own);
+            }
+        }
+        self.import_index
+            .get(&m)
+            .and_then(|x| x.get(&(ss, n)))
+            .map(|(_, name)| *name)
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn export(&mut self, ex: &ast::Export) {
         use Export::*;
         match ex {
@@ -716,7 +783,7 @@ impl<'s> N<'s> {
                         Sort::Export,
                     );
                     self.exports
-                        .append(&mut ns.values().flatten().cloned().collect());
+                        .extend(ns.values().flat_map(|i| i.iter()).cloned());
                 } else {
                     let name = Name(Scope::Module, v.0 .0, v.0 .0, Visibility::Public);
                     self.add_usage(name, v.0 .1, Sort::Export);
@@ -737,7 +804,7 @@ impl<'s> N<'s> {
                         ));
                     } else {
                         for (_, is) in imports.into_iter() {
-                            self.exports.append(&mut is.clone());
+                            self.exports.extend(is.iter().cloned());
                         }
                     }
                 }
@@ -745,7 +812,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
     fn export_self(&mut self) {
         self.self_is_exported = true;
         let cs: BTreeSet<_> = self.constructors.values().flatten().collect();
@@ -771,7 +838,38 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(level = "trace", skip(self))]
+    /// Appends `items` to what `from` brings in under `alias`, keeping `import_index` in sync.
+    fn add_imported(&mut self, alias: Option<ast::Ud>, from: ast::Ud, items: ExportList) {
+        let entry = self
+            .imports
+            .get_mut(&alias)
+            .expect("Checked earlier")
+            .get_mut(&from)
+            .expect("Checked earlier");
+        let base = entry.len();
+        let index = self.import_index.entry(alias).or_default();
+        // Growing a table rehashes every name in it; most imports bring in many.
+        index.reserve(items.len());
+        for (i, item) in items.iter().enumerate() {
+            for (j, name) in item.names().enumerate() {
+                let Name(s, _, u, _) = name;
+                let pos = (from, base + i, j);
+                match index.entry((s, u)) {
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert((pos, name));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut o) => {
+                        if pos < o.get().0 {
+                            o.insert((pos, name));
+                        }
+                    }
+                }
+            }
+        }
+        entry.push(items);
+    }
+
     fn import(
         &mut self,
         import @ ast::ImportDecl {
@@ -814,19 +912,23 @@ impl<'s> N<'s> {
                 from.0 .1.entire_line(),
             ));
         }
-        let exports: Vec<Export> = self
-            .global_exports
-            .get(&from.0 .0)
-            .map(|x| x.value().clone())
-            .unwrap_or_default();
-
-        let valid: BTreeMap<_, _> = exports
-            .iter()
-            .cloned()
-            .flat_map(|x| x.to_names())
-            .map(|name @ Name(s, _, u, _)| ((s, u), name))
-            .collect();
-        if names.is_none() {
+        // Read the module's exports in place: cloning all of them per import is wasted work, as
+        // only the imported ones are kept. The lock is held just while `items` is computed, and
+        // nothing in here takes it again.
+        let global_exports = self.global_exports;
+        let guard = global_exports.get(&from.0 .0);
+        let exports: &[Export] = guard.as_ref().map_or(&[], |g| g.value().as_slice());
+        let items: ExportList = if names.is_none() {
+            // Only a `hiding` list ever looks names up, so don't index the exports without one.
+            let valid: BTreeMap<_, _> = if hiding.is_empty() {
+                BTreeMap::new()
+            } else {
+                exports
+                    .iter()
+                    .flat_map(|x| x.names())
+                    .map(|name @ Name(s, _, u, _)| ((s, u), name))
+                    .collect()
+            };
             let hiding = hiding
                 .iter()
                 .filter_map(|x| {
@@ -855,38 +957,31 @@ impl<'s> N<'s> {
                     }
                 })
                 .collect::<BTreeSet<_>>();
-            let entry = self
-                .imports
-                .get_mut(&import_name)
-                .expect("Checked earlier")
-                .get_mut(&from.0 .0)
-                .expect("Checked earlier");
-            entry.append(
-                &mut exports
-                    .into_iter()
-                    .filter(|x| {
-                        x.to_names()
-                            .iter()
-                            .all(|Name(s, _, n, _)| !hiding.contains(&(*s, *n)))
-                    })
-                    .collect(),
-            );
+            match guard.as_ref() {
+                // Importing a module whole: share its list.
+                Some(g) if hiding.is_empty() => g.value().clone(),
+                _ => Arc::new(
+                    exports
+                        .iter()
+                        .filter(|x| x.names().all(|Name(s, _, n, _)| !hiding.contains(&(s, n))))
+                        .cloned()
+                        .collect(),
+                ),
+            }
         } else {
-            let mut to_export = names
-                .iter()
-                .flatten()
-                .filter_map(|i| self.import_part(i, from.0 .0, &exports))
-                .collect();
-            self.imports
-                .get_mut(&import_name)
-                .expect("Checked earlier")
-                .get_mut(&from.0 .0)
-                .expect("Checked earlier")
-                .append(&mut to_export);
-        }
+            Arc::new(
+                names
+                    .iter()
+                    .flatten()
+                    .filter_map(|i| self.import_part(i, from.0 .0, exports))
+                    .collect(),
+            )
+        };
+        drop(guard);
+        self.add_imported(import_name, from.0 .0, items);
     }
 
-    #[instrument(skip(self, valid))]
+    #[instrument(level = "trace", skip(self, valid))]
     fn import_part(&mut self, i: &ast::Import, from: ast::Ud, valid: &[Export]) -> Option<Export> {
         let mut export_as = |scope: Scope, x: ast::Ud, s: ast::Span| -> Option<Export> {
             if let out @ Some(_) = valid.iter().find_map(|n| match n {
@@ -973,7 +1068,7 @@ impl<'s> N<'s> {
         })
     }
 
-    #[instrument(skip(self, dec))]
+    #[instrument(level = "trace", skip(self, dec))]
     // NOTE: This is needs to be split into two passes - one for the initial declarations and
     // one for inner declarations - since there is no order here. One could also push these
     // references first and check them later - saying where the same declaration is used in e.g
@@ -1069,7 +1164,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, d))]
+    #[instrument(level = "trace", skip(self, d))]
     fn decl_body(&mut self, d: &ast::Decl) {
         // TODO: Kind signatures
         match d {
@@ -1200,7 +1295,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, a))]
+    #[instrument(level = "trace", skip(self, a))]
     fn inst_head(&mut self, a @ ast::InstHead(cs, d, ts): &ast::InstHead) -> Option<Name> {
         for t in ts.iter() {
             self.typ_define_vars(t);
@@ -1221,7 +1316,7 @@ impl<'s> N<'s> {
         self.resolveq(Class, d.0, d.1 .0)
     }
 
-    #[instrument(skip(self, b))]
+    #[instrument(level = "trace", skip(self, b))]
     fn inst_binding(&mut self, b: &ast::InstBinding, u: Option<Name>) {
         // TODO: Check if these names actually are exported from whence they came
         let l = match b {
@@ -1246,7 +1341,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, e))]
+    #[instrument(level = "trace", skip(self, e))]
     fn guarded_expr(&mut self, e: &ast::GuardedExpr) {
         match e {
             ast::GuardedExpr::Unconditional(e) => self.expr(e),
@@ -1271,7 +1366,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, e))]
+    #[instrument(level = "trace", skip(self, e))]
     fn expr(&mut self, e: &ast::Expr) {
         match e {
             ast::Expr::Typed(e, t) => {
@@ -1447,7 +1542,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, r))]
+    #[instrument(level = "trace", skip(self, r))]
     fn record_update(&mut self, r: &ast::RecordUpdate) {
         match r {
             ast::RecordUpdate::Leaf(_, e) => {
@@ -1461,7 +1556,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, ls))]
+    #[instrument(level = "trace", skip(self, ls))]
     fn let_binders(&mut self, ls: &[ast::LetBinding]) {
         let grouped = group_by(ls.iter(), |d: &ast::LetBinding| d.ud());
         for vs in grouped.values() {
@@ -1519,7 +1614,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, b))]
+    #[instrument(level = "trace", skip(self, b))]
     fn binder(&mut self, b: &ast::Binder) {
         match b {
             ast::Binder::Typed(b, t) => {
@@ -1578,7 +1673,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, ts))]
+    #[instrument(level = "trace", skip(self, ts))]
     fn constraint(&mut self, ast::Constraint(c, ts): &ast::Constraint) {
         self.resolveq(Class, c.0, c.1 .0);
         for t in ts.iter() {
@@ -1586,7 +1681,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, t))]
+    #[instrument(level = "trace", skip(self, t))]
     fn typ_define_vars(&mut self, t: &ast::Typ) {
         match t {
             ast::Typ::Wildcard(_)
@@ -1647,7 +1742,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, t))]
+    #[instrument(level = "trace", skip(self, t))]
     fn typ(&mut self, t: &ast::Typ) {
         match t {
             ast::Typ::Wildcard(_) => (),
@@ -1716,7 +1811,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, xs))]
+    #[instrument(level = "trace", skip(self, xs))]
     fn typ_var_bindings(&mut self, xs: &[ast::TypVarBinding]) {
         for ast::TypVarBinding(x, k, _) in xs {
             self.def_local(Type, x.0 .0, x.0 .1, x.0 .1);
@@ -1726,7 +1821,7 @@ impl<'s> N<'s> {
         }
     }
 
-    #[instrument(skip(self, f))]
+    #[instrument(level = "trace", skip(self, f))]
     fn label(&mut self, f: ast::Label) {
         self.add_usage(
             Name(Scope::Label, ast::Ud::zero(), f.0 .0, Visibility::Public),

@@ -159,21 +159,21 @@ mod tests {
     fn psm_and_aliasps() {
         let r = scanned(
             r#"
-            Util.psm(CM1.Flow).mtls_Elixir.()
+            Util.psm(Mod.A).run_Elixir.()
             alias psm(unquote(module_name)), as: App
-            x = Util.psm(Dev.Totp)
-            aliasps(Accountec.Api, as: Acc)
-            Acc.listUsers_Elixir(1)
+            x = Util.psm(Mod.B)
+            aliasps(Mod.C, as: Acc)
+            Acc.list_Elixir(1)
             Foo.Acc.notAlias()
             aliasps(Shell)
             Shell.run()
             "#,
         );
-        assert!(r.functions.contains(&("CM1.Flow".into(), "mtls_Elixir".into())));
-        assert!(r.functions.contains(&("Accountec.Api".into(), "listUsers_Elixir".into())));
+        assert!(r.functions.contains(&("Mod.A".into(), "run_Elixir".into())));
+        assert!(r.functions.contains(&("Mod.C".into(), "list_Elixir".into())));
         assert!(r.functions.contains(&("Shell".into(), "run".into())));
         assert!(!r.functions.iter().any(|(_, f)| f == "notAlias"));
-        assert!(r.modules.contains("Dev.Totp"));
+        assert!(r.modules.contains("Mod.B"));
         assert!(!r.modules.iter().any(|m| m.contains("unquote")));
     }
 
@@ -181,15 +181,15 @@ mod tests {
     fn beam_atoms() {
         let r = scanned(
             r#"
-            get "/v1/user", PursApiController, {:api_user@ps, :getUserData_Elixir}
+            get "/v1/user", Router, {:mod_e@ps, :get_Elixir}
             :shell@ps.run()
-            'dev_totp@ps':addSecret(X)
-            Module.concat(:accessRight_storage@ps)
+            'mod_b@ps':add(X)
+            Module.concat(:mod_d@ps)
             "#,
         );
-        assert!(r.functions.contains(&("Api.User".into(), "getUserData_Elixir".into())));
+        assert!(r.functions.contains(&("Mod.E".into(), "get_Elixir".into())));
         assert!(r.functions.contains(&("Shell".into(), "run".into())));
-        assert!(r.functions.contains(&("Dev.Totp".into(), "addSecret".into())));
-        assert!(r.modules.contains("AccessRight.Storage"));
+        assert!(r.functions.contains(&("Mod.B".into(), "add".into())));
+        assert!(r.modules.contains("Mod.D"));
     }
 }

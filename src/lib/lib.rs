@@ -8,6 +8,7 @@ use std::{
 use dashmap::DashMap;
 
 pub mod ast;
+pub mod hash;
 pub mod lexer;
 pub mod nr;
 pub mod parser;
@@ -25,13 +26,13 @@ pub fn version() -> String {
     format!("hemlis-{}-{}", hash, date)
 }
 pub fn build_builtins() -> (
-    DashMap<ast::Ud, Vec<nr::Export>>,
+    DashMap<ast::Ud, nr::ExportList>,
     ast::Ud,
-    DashMap<ast::Ud, String>,
+    hash::Names,
 ) {
     use nr::Scope;
     use nr::Scope::*;
-    let names = DashMap::new();
+    let names = hash::Names::default();
 
     let prim = ast::Ud::new("Prim");
 
@@ -116,12 +117,16 @@ pub fn build_builtins() -> (
         //
     ];
 
-    let exports = DashMap::new();
+    let mut builtins: BTreeMap<ast::Ud, Vec<nr::Export>> = BTreeMap::new();
     for (s, m, n) in compiler_defines {
-        exports
+        builtins
             .entry(m)
-            .or_insert(Vec::new())
+            .or_default()
             .push(nr::Export::Just(nr::Name(s, m, n, nr::Visibility::Public)))
+    }
+    let exports = DashMap::new();
+    for (m, list) in builtins {
+        exports.insert(m, std::sync::Arc::new(list));
     }
 
     (exports, prim, names)
@@ -233,7 +238,7 @@ pub fn parse_and_resolve_names(flags: BTreeSet<Flag>, files: Vec<String>) {
                 continue;
             }
             println!("> {}", name);
-            for (_, v) in v.iter() {
+            for v in v.values() {
                 for (k, v) in v.iter() {
                     println!("   import: {}", project.name(*k));
                     for v in v.iter() {
@@ -342,7 +347,7 @@ fn style_warning_message(action: &style::StyleAction) -> Option<&str> {
 pub fn list_warnings(files: Vec<String>) {
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
-    let project = project::resolve_project(&files);
+    let project = project::resolve_project_errors_only(&files);
     for (path, e) in project.read_errors.iter() {
         eprintln!("ERR: could not read '{}': {:?}", path, e);
     }
@@ -393,6 +398,8 @@ pub fn list_warnings(files: Vec<String>) {
         );
     }
 
+    // About to exit: freeing the project's millions of map nodes only delays that.
+    std::mem::forget(project);
     if !warnings.is_empty() {
         std::process::exit(1);
     }
@@ -424,7 +431,7 @@ fn check_one_file(i: usize, arg: &str) -> CheckOutcome {
     };
 
     let (l, comments) = lexer::lex(&src, ast::Fi(i));
-    let n = DashMap::new();
+    let n = hash::Names::default();
     let mut p = parser::P::new(&l, &n);
     let out = parser::module(&mut p);
     if p.i < p.tokens.len() {
@@ -518,7 +525,7 @@ fn process_one_file(flags: &BTreeSet<Flag>, i: usize, arg: &str) -> FileResult {
     };
 
     let (l, comments) = lexer::lex(&src, ast::Fi(i));
-    let n = DashMap::new();
+    let n = hash::Names::default();
     let mut p = parser::P::new(&l, &n);
 
     let out = parser::module(&mut p);

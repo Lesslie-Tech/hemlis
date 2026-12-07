@@ -19,7 +19,7 @@ pub fn span_to_byte_range(source: &str, span: &Span) -> Option<(usize, usize)> {
 /// would otherwise re-scan the whole source (an O(source_len) pass) on every
 /// single call.
 pub fn span_to_byte_range_with_starts(starts: &[usize], span: &Span) -> Option<(usize, usize)> {
-    if let Span::Known(_, lo, hi) = span {
+    if let Some((_, lo, hi)) = span.parts() {
         let lo_byte = starts.get(lo.0).map(|s| s + lo.1)?;
         let hi_byte = starts.get(hi.0).map(|s| s + hi.1)?;
         Some((lo_byte, hi_byte))

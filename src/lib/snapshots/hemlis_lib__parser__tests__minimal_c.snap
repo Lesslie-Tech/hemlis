@@ -1,6 +1,6 @@
 ---
 source: src/lib/parser.rs
-expression: "p_module(r\"\nmodule AccessRight where\n\nf x =\n  let\n    a b =\n      case b of\n        ABC { a } -> 1\n        _ -> 1\n  in 1\n            \")"
+expression: "p_module(r\"\nmodule Entitlement where\n\nf x =\n  let\n    a b =\n      case b of\n        ABC { a } -> 1\n        _ -> 1\n  in 1\n            \")"
 ---
 31 of 31
 ===

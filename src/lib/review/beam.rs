@@ -1,7 +1,6 @@
-//! Cross-module call edges from the compiled BEAM, produced by xref (see the pay-backend
-//! `fab beam-edges`). One `caller callee function` triple per line, module atoms as purerl names
-//! them (`accessRight_storage@ps`). A call into a `@ps` module from any other module, Elixir or
-//! Erlang included, counts as a use of that export.
+//! Cross-module call edges from the compiled BEAM, produced by xref. One `caller callee function`
+//! triple per line, module atoms as purerl names them (`foo_bar@ps`). A call into a `@ps` module
+//! from any other module, Elixir or Erlang included, counts as a use of that export.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -49,7 +48,7 @@ impl BeamEdges {
     }
 }
 
-/// `accessRight_storage` -> `AccessRight.Storage`. purerl lowers the first letter of every
+/// `fooBar_baz` -> `FooBar.Baz`. purerl lowers the first letter of every
 /// module segment and joins them with `_`.
 pub fn ps_module_name(beam: &str) -> String {
     beam.split('_')
@@ -70,8 +69,8 @@ mod tests {
 
     #[test]
     fn module_names_round_trip_purerl_casing() {
-        assert_eq!(ps_module_name("accessRight_storage"), "AccessRight.Storage");
-        assert_eq!(ps_module_name("cM1_flow"), "CM1.Flow");
-        assert_eq!(ps_module_name("accountec"), "Accountec");
+        assert_eq!(ps_module_name("fooBar_baz"), "FooBar.Baz");
+        assert_eq!(ps_module_name("bA1_qux"), "BA1.Qux");
+        assert_eq!(ps_module_name("foo"), "Foo");
     }
 }
