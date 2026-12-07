@@ -815,7 +815,7 @@ fn apply_fixes(project: &ProjectData, by_file: BTreeMap<&str, Vec<&Edit>>) -> Re
         ranges.retain(|(lo, hi, _)| {
             !all.iter().any(|(lo2, hi2, _)| (lo2, hi2) != (lo, hi) && lo2 <= lo && hi <= hi2)
         });
-        ranges.sort_by(|a, b| b.0.cmp(&a.0));
+        ranges.sort_by_key(|a| std::cmp::Reverse(a.0));
         ranges.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         let mut out = m.src.clone();
         let mut last_lo = usize::MAX;

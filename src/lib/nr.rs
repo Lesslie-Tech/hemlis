@@ -16,7 +16,10 @@ pub enum Visibility {
 /// The names a module resolved, by source range, for finding the one at a position. Kept as a
 /// sorted `Vec` with compact positions because it holds an entry per identifier in the file.
 #[derive(Debug, Default)]
-pub struct ResolvedNames(Vec<((u32, u32), (u32, u32), Name)>);
+pub struct ResolvedNames(Vec<(CompactPos, CompactPos, Name)>);
+
+/// A position with `u32` line and column, for the structures that hold one per identifier.
+type CompactPos = (u32, u32);
 
 impl From<BTreeMap<(Pos, Pos), Name>> for ResolvedNames {
     fn from(m: BTreeMap<(Pos, Pos), Name>) -> Self {
