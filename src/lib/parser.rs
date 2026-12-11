@@ -966,6 +966,12 @@ const OP_FIXITIES: &[(&str, Prec)] = &[
     (":>=", Prec::L(5)),
     (":=", Prec::L(5)),
     (":/=", Prec::L(5)),
+    (":<.", Prec::L(5)),
+    (":<=.", Prec::L(5)),
+    (":>.", Prec::L(5)),
+    (":>=.", Prec::L(5)),
+    (":=.", Prec::L(5)),
+    (":/=.", Prec::L(5)),
     ("¤", Prec::R(5)),
     // Precedence 5
     ("<>", Prec::R(6)),
@@ -2330,6 +2336,20 @@ import A.B.C hiding (foo)
     #[test]
     fn expr_new_right_assoc_op_chains_without_parens() {
         assert_snapshot!(p_expr("a :|| b :|| c"))
+    }
+
+    /// The dotted comparison operators lex as one token and share the
+    /// fixity of their undotted `:`-prefixed counterparts.
+    #[test]
+    fn dotted_colon_comparison_ops_match_undotted_fixity() {
+        for op in [":<", ":<=", ":>", ":>=", ":=", ":/="] {
+            let dotted = format!("{op}.");
+            let fix = super::op_fixity(super::Ud::new(&dotted));
+            assert_eq!(fix, super::op_fixity(super::Ud::new(op)), "{dotted}");
+            assert_ne!(fix, super::Prec::R(1), "{dotted} is unknown");
+            let src = format!("module Expr where\n\nf = a {dotted} b + c");
+            assert!(p_module(&src).contains("Op"), "{dotted}");
+        }
     }
 
     /// `++` is `infixr 5` like `<>`, so it binds tighter than `#` and
